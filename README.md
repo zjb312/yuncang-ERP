@@ -1,4 +1,4 @@
-# 云仓 ERP v1
+# 云仓 ERP v1.1
 
 个人本地试用版。Vue 3 + Vite 前端，FastAPI + SQLite 后端。首次启动自动添加演示数据。只在本机访问 http://127.0.0.1:8080 ，默认账号和密码均为 admin。可在项目根目录 .env 文件中设置 ERP_PASSWORD 以修改容器密码。请勿将演示版暴露到公网，当前未做等保三级测评。
 
@@ -13,6 +13,12 @@
 | [![销售订单与发货状态](docs/screenshots/sales.png)](docs/screenshots/sales.png) | [![生产工单与领料进度](docs/screenshots/production.png)](docs/screenshots/production.png) |
 | **商品库存** | **库存流水** |
 | [![库存数量和安全库存](docs/screenshots/inventory.png)](docs/screenshots/inventory.png) | [![出入库原因与结存](docs/screenshots/movements.png)](docs/screenshots/movements.png) |
+
+### 多商品订单
+
+销售和采购均可在同一张单据上添加多种商品。系统实时计算每行小计和整单合计。发货时若任一商品库存不足，整张单据保持待发货，所有商品库存不变。
+
+![新增销售订单与明细合计](docs/screenshots/order.png)
 
 <details>
 <summary>如何更新截图</summary>
@@ -61,5 +67,4 @@ backend/.venv/Scripts/python preview.py
 4. 新建销售订单，确认发货后查看库存流水与结存。缺货时系统拒绝扣减。未执行的订单可取消。
 5. 在人事管理登记员工、部门、岗位和联系方式。
 
-第一版支持单用户、单仓、每单一个商品、每张工单一种原料。数量为整数，创建订单不会预占库存。暂不含工资、考勤、财务核算或多级审批。工作台的出入库图表合计不同计量单位的数量，仅供查看活动趋势。
-
+当前支持单用户、单仓，每张销售单或采购单可录入 1–100 种不同商品，每张生产工单使用一种原料。数量为整数，创建订单不会预占库存。暂不含工资、考勤、财务核算或多级审批。工作台的出入库图表合计不同计量单位的数量，仅供查看活动趋势。

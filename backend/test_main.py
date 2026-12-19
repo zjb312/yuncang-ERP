@@ -49,6 +49,33 @@ class ERPTests(unittest.TestCase):
         self.assertEqual(sorted(codes), [200,409])
         self.assertEqual(self.stock(b), 1)
 
+    def test_multiple_items(self):
+        a, b = self.stock(1), self.stock(2)
+        items = [dict(product_id=1, qty=2, price=0.1), dict(product_id=2, qty=b+1, price=0.25)]
+        data = dict(partner_id=1, items=items)
+        sale = self.post("sales", data)
+        before = self.state()
+        self.assertEqual(before["sales"][0]["items"], items)
+        self.post(f"sales/{sale}/ship", code=409)
+        self.assertEqual(self.state(), before)
+        purchase = self.post("purchases", data)
+        self.post(f"purchases/{purchase}/receive")
+        self.assertEqual((self.stock(1), self.stock(2)), (a+2, 2*b+1))
+        self.post(f"sales/{sale}/ship")
+        self.assertEqual((self.stock(1), self.stock(2)), (a, b))
+        items[1]["product_id"] = 1
+        self.post("sales", data, 422)
+        self.post("purchases", dict(partner_id=1, items=[]), 422)
+
+    def test_upgrade(self):
+        before = self.state()
+        with main.database() as db:
+            db.execute("DROP TABLE sales_extras")
+            db.execute("DROP TABLE purchases_extras")
+        main.initialize()
+        self.assertEqual(before, self.state())
+        self.assertEqual(len(before["sales"][0]["items"]), 1)
+
     def test_controls(self):
         self.post("sales/2/cancel")
         self.post("sales/2/ship", code=409)

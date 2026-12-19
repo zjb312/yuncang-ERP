@@ -29,10 +29,20 @@ def database(write=True):
         yield db
 
 
+TRADES = ("sales", "purchases")
+
+
 def initialize():
     DB.parent.mkdir(parents=True, exist_ok=True)
     with database() as db:
         db.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, expires REAL)")
+        # Keep line one on the original V1 order for compatibility.
+        for table in TRADES:
+            db.execute(f"""CREATE TABLE IF NOT EXISTS {table}_extras(
+                id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES {table},
+                product_id INTEGER NOT NULL REFERENCES products,
+                qty INTEGER NOT NULL CHECK(qty>0), price REAL NOT NULL CHECK(price>=0),
+                UNIQUE(order_id, product_id))""")
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='products'").fetchone():
             return
         db.execute("""CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE COLLATE NOCASE,
@@ -112,9 +122,13 @@ class Order(Form):
     qty: Positive
 
 
-class Trade(Order):
-    partner_id: Positive
+class Line(Order):
     price: float = Field(ge=0, le=10**9, multiple_of=0.01)
+
+
+class Trade(Form):
+    partner_id: Positive
+    items: list[Line] = Field(min_length=1, max_length=100)
 
 
 class Production(Order):
@@ -168,7 +182,15 @@ def logout(token=Depends(authorize)):
 @app.get("/api/state")
 def state(token=Depends(authorize)):
     with database(False) as db:
-        return {t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY id DESC")] for t in FORMS}
+        result = {t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY id DESC")] for t in FORMS}
+        for table in TRADES:
+            orders = {o["id"]: o for o in result[table]}
+            for order in orders.values():
+                order["items"] = [{k: order[k] for k in ("product_id", "qty", "price")}]
+            for row in db.execute(f"SELECT order_id, product_id, qty, price FROM {table}_extras ORDER BY id"):
+                item = dict(row)
+                orders[item.pop("order_id")]["items"].append(item)
+        return result
 
 
 def move(db, product_id, qty, reason):
@@ -185,7 +207,15 @@ def move(db, product_id, qty, reason):
 def insert(db, table, data):
     if table not in FORMS:
         raise HTTPException(404, "未知模块")
+    if table in TRADES and "items" not in data:
+        data = {"partner_id": data.get("partner_id"),
+                "items": [{k: v for k, v in data.items() if k != "partner_id"}]}
     values = FORMS[table].model_validate(data).model_dump()
+    if table in TRADES:
+        items = values.pop("items")
+        if len({x["product_id"] for x in items}) != len(items):
+            raise HTTPException(422, "同一商品请合并数量后再保存")
+        values.update(items[0])
     if table == "movements":
         return move(db, **values)
     if table == "production" and values["product_id"] == values["material_id"]:
@@ -200,6 +230,9 @@ def insert(db, table, data):
     columns = ",".join(values)
     marks = ",".join("?" for _ in values)
     key = db.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(values.values())).lastrowid
+    if table in TRADES:
+        db.executemany(f"INSERT INTO {table}_extras(order_id, product_id, qty, price) VALUES(?,?,?,?)",
+                       [(key, x["product_id"], x["qty"], x["price"]) for x in items[1:]])
     if table == "products" and opening:
         move(db, key, opening, "期初库存")
     return key
@@ -231,7 +264,11 @@ def transition(db, table, key, action):
             raise HTTPException(409, "当前单据状态不允许此操作")
         status, sign, label = rule
         pid, qty = ("material_id", "material_qty") if action == "start" else ("product_id", "qty")
-        move(db, order[pid], sign * order[qty], f"{label} {order['no']}")
+        lines = [(order[pid], order[qty])]
+        if table in TRADES:
+            lines.extend(db.execute(f"SELECT product_id, qty FROM {table}_extras WHERE order_id=? ORDER BY id", (key,)))
+        for product_id, quantity in lines:
+            move(db, product_id, sign * quantity, f"{label} {order['no']}")
     db.execute(f"UPDATE {table} SET status=? WHERE id=?", (status, key))
 
 

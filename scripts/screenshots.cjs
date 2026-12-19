@@ -35,6 +35,23 @@ async function capture() {
     ]) {
       await page.locator("aside").getByRole("button", { name: label }).click();
       await page.locator("tbody tr").first().waitFor();
+      if (name === "sales") {
+        await page.getByRole("button", { name: /新增销售/ }).click();
+        const form = page.locator("form.trade");
+        await form.locator("select").first().selectOption("1");
+        await form.getByRole("button", { name: "添加商品" }).click();
+        for (const [i, id, qty, price] of [[0, "5", "12", "89"], [1, "6", "8", "129"]]) {
+          const row = form.locator(".order-line").nth(i);
+          await row.locator("select").selectOption(id);
+          await row.locator("input").first().fill(qty);
+          await row.locator("input").last().fill(price);
+        }
+        await form.locator(".order-total").filter({ hasText: /2,?100\.00/ }).waitFor();
+        await page.screenshot({ path: path.join(dest, "order.png"), animations: "disabled" });
+        await form.getByRole("button", { name: "保存" }).click();
+        await form.waitFor({ state: "hidden" });
+        await page.locator("tbody tr").first().filter({ hasText: /2,?100\.00/ }).waitFor();
+      }
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: path.join(dest, name + ".png"), animations: "disabled", fullPage: true });
       console.log(label, name);

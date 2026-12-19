@@ -94,7 +94,19 @@ const db = ref(null),
 const login = ref({ username: "admin", password: "" });
 const page = computed(() => pages[tab.value]);
 const cols = computed(() => page.value[2]?.split(" ") || []);
-const inputs = computed(() =>
+const trade = computed(() => ["sales", "purchases"].includes(tab.value));
+const newItem = () => ({ product_id: "", qty: 1, price: "" });
+const product = (id) => db.value.products.find((x) => x.id === id);
+function total(items) {
+  // 整数分累加，避免逐行浮点误差。
+  let cents = 0n;
+  for (const { price, qty } of items) {
+    if (price >= 0 && price <= 1e9 && Number.isInteger(qty) && qty > 0)
+      cents += BigInt(Math.round(price * 100)) * BigInt(qty);
+  }
+  return String(cents / 100n) + "." + String(cents % 100n).padStart(2, "0");
+}
+const inputs = computed(() => trade.value ? ["partner_id"] :
   cols.value.filter(
     (k) =>
       !["no", "status", "created_at", "amount", "warning", "balance"].includes(
@@ -117,6 +129,11 @@ const options = (k, t) =>
 const numeric = (k) =>
   ["qty", "price", "stock", "min_stock", "material_qty"].includes(k);
 function display(r, k, t = tab.value) {
+  if (r.items) {
+    if (k === "amount") return total(r.items);
+    if (k === "qty" || k === "product_id" || k === "price")
+      return r.items.map((item) => display(item, k, t)).join("\n");
+  }
   if (k.endsWith("_id"))
     return options(k, t).find((x) => x.id === r[k])?.name || "—";
   if (k === "amount" || k === "price")
@@ -126,7 +143,9 @@ function display(r, k, t = tab.value) {
 }
 const rows = computed(() =>
   db.value[tab.value].filter((r) =>
-    cols.value.some((k) =>
+    r.items?.some((item) =>
+      product(item.product_id)?.sku.toLowerCase().includes(keyword.value.trim().toLowerCase())
+    ) || cols.value.some((k) =>
       String(display(r, k))
         .toLowerCase()
         .includes(keyword.value.trim().toLowerCase()),
@@ -264,7 +283,7 @@ onMounted(() => {
           <component :is="v[1]" />{{ v[0] }}
         </button>
       </template>
-      <footer>云仓管理系统　v1.0</footer>
+      <footer>云仓管理系统　v1.1</footer>
     </aside>
     <main>
       <header>
@@ -283,7 +302,7 @@ onMounted(() => {
             v-else
             class="primary"
             @click="
-              form = {};
+              form = trade ? { items: [newItem()] } : {};
               error = '';
             "
           >
@@ -443,7 +462,7 @@ onMounted(() => {
       </article>
     </main>
     <div v-if="form" class="overlay">
-      <form class="card" @submit.prevent="run(tab, form)">
+      <form class="card" :class="{ trade }" @submit.prevent="run(tab, form)">
         <h3>
           {{ tab === "movements" ? "调整库存" : "新增记录 · " + page[0]
           }}<i /><button
@@ -481,6 +500,40 @@ onMounted(() => {
             required
           />
         </label>
+        <template v-if="trade">
+          <div class="flex detail-title">
+            <strong>商品明细</strong><i />
+            <button type="button" :disabled="form.items.length >= 100" @click="form.items.push(newItem())">
+              <Plus /> 添加商品
+            </button>
+          </div>
+          <div class="order-line" v-for="(item, index) in form.items" :key="index">
+            <label>商品
+              <select v-model="item.product_id" required>
+                <option disabled value="">请选择商品</option>
+                <option v-for="x in db.products" :key="x.id" :value="x.id"
+                  :disabled="form.items.some(other => other !== item && other.product_id === x.id)">
+                  {{ x.name }} · {{ x.sku }}
+                </option>
+              </select>
+            </label>
+            <label>数量
+              <input v-model="item.qty" type="number" min="1" max="1000000000" required />
+            </label>
+            <label>单价 (元)
+              <input v-model="item.price" type="number" min="0" max="1000000000" step="0.01" placeholder="0.00" required />
+            </label>
+            <div class="subtotal">小计 (元)<strong>{{ total([item]) }}</strong></div>
+            <button type="button" :aria-label="'移除第' + (index+1) + '行'" title="移除商品"
+              :disabled="form.items.length === 1" @click="form.items.splice(index, 1)">
+              <X />
+            </button>
+          </div>
+          <div class="flex order-total">
+            共 {{ form.items.filter(x => x.product_id).length }} 种商品<i />订单合计
+            <strong>¥ {{ total(form.items) }}</strong>
+          </div>
+        </template>
         <p class="error">{{ error }}</p>
         <button class="primary" :disabled="busy">保存</button>
       </form>

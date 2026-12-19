@@ -380,3 +380,62 @@ form .primary {
     font-size: 10px;
   }
 }
+td span {
+  white-space: pre;
+  line-height: 1.8;
+}
+form.card.trade {
+  width: min(840px, 94vw);
+}
+.detail-title {
+  margin: 20px 0 8px;
+}
+.order-line {
+  display: grid;
+  grid-template-columns: minmax(0, 2.5fr) 1fr 1.2fr 1.2fr 30px;
+  align-items: end;
+  gap: 12px;
+  background: #f5f8fe;
+  border-radius: 10px;
+  margin: 8px 0;
+  padding: 14px;
+  color: #526580;
+  font-size: 13px;
+}
+.order-line label {
+  margin: 0;
+  min-width: 0;
+}
+.order-line button {
+  margin-bottom: 4px;
+  color: #a13d45;
+}
+.subtotal strong {
+  display: block;
+  line-height: 40px;
+  margin-top: 8px;
+  color: #192b46;
+}
+.order-total {
+  color: #627289;
+  padding: 12px 0;
+  font-size: 13px;
+}
+.order-total strong {
+  color: #2864df;
+  font-size: 20px;
+}
+@media (max-width: 720px) {
+  form.card.trade {
+    padding: 16px;
+  }
+  .order-line {
+    grid-template-columns: 1fr 1fr;
+  }
+  .order-line label:first-child {
+    grid-column: span 2;
+  }
+  .order-line button {
+    justify-self: end;
+  }
+}
