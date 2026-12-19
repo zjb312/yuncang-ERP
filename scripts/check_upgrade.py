@@ -1,4 +1,4 @@
-"""Check a V1.1 backup against the new schema without modifying the backup."""
+"""Check an ERP backup against the new schema without modifying the backup."""
 import sqlite3
 import sys
 from contextlib import closing
@@ -21,13 +21,16 @@ def check(source):
             with closing(sqlite3.connect(main.DB)) as db:
                 assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)
                 assert not db.execute("PRAGMA foreign_key_check").fetchall()
-                for table in ("products", "movements", "sales", "purchases", "production",
-                              "sales_extras", "purchases_extras", "employees", "customers", "suppliers"):
-                    columns = ",".join(r[1] for r in original.execute(f"PRAGMA table_info({table})"))
-                    query = f"SELECT {columns} FROM {table} ORDER BY id"
+                existing = {r[0] for r in original.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                for table in sorted(existing - {"sessions"}):
+                    if not table.isidentifier():
+                        raise ValueError("Unexpected table name")
+
+                    columns = ",".join('"' + r[1].replace('"', '""') + '"' for r in original.execute(f"PRAGMA table_info({table})"))
+                    query = f"SELECT {columns} FROM {table} ORDER BY rowid"
                     assert db.execute(query).fetchall() == original.execute(query).fetchall(), table
                 for pid, stock in original.execute("SELECT id, stock FROM products"):
-                    got = db.execute("SELECT COALESCE(SUM(qty),0) FROM stocks WHERE product_id=? AND warehouse_id=1", (pid,))
+                    got = db.execute("SELECT COALESCE(SUM(qty),0) FROM stocks WHERE product_id=?", (pid,))
                     assert got.fetchone()[0] == stock, pid
                 print(f"Pass {attempt}: historical rows, balances and foreign keys match")
 

@@ -28,15 +28,37 @@ async function capture() {
     await page.locator("input").nth(1).fill("admin");
     await page.locator("form button").last().click();
     await page.getByText("运营概览", { exact: true }).waitFor();
+    const headers = {Authorization: "Bearer " + await page.evaluate(() => sessionStorage.token)};
+    const state = await (await page.request.get("http://" + host + "/api/state", {headers})).json();
+    const stock = state.stocks.find(x => x.warehouse_id === 1 && x.product_id === 4).qty;
+    for (const [endpoint, data] of [
+      ["counts", {warehouse_id: 1, product_id: 4, expected: stock, actual: stock-1, reason: "包装箱破损"}],
+      ["returns", {kind:"sales", order_id:1, product_id:5, qty:2, reason:"客户退回未拆封商品"}],
+      ["returns", {kind:"purchases", order_id:1, product_id:1, qty:3, reason:"板材规格不符"}],
+      ["payments", {kind:"sales", order_id:1, cents:80000, reason:"首笔货款"}],
+    ]) {
+      const res = await page.request.post("http://" + host + "/api/" + endpoint, {headers,data});
+      if (!res.ok()) throw Error(await res.text());
+    }
+    await page.reload();
+    await page.getByText("运营概览", { exact: true }).waitFor();
     fs.mkdirSync(dest, { recursive: true });
     for (const [label, name] of [
       ["工作台", "dashboard"], ["销售订单", "sales"],
       ["生产工单", "production"], ["商品库存", "inventory"],
       ["库存流水", "movements"], [/调拨/, "transfers"],
       [/物料清单|BOM/i, "bom"], [/仓库管理|仓库档案/, "warehouses"],
+      ["库存盘点","counts"], ["销售退货","returns"], ["采购退货","purchase-returns"],
+      ["财务管理","finance"], ["Excel 导入导出","excel"],
     ]) {
       await page.locator("aside").getByRole("button", { name: label }).click();
-      await page.locator("tbody tr").first().waitFor();
+      if (name === "excel") {
+        const [download] = await Promise.all([
+          page.waitForEvent("download"),
+          page.getByRole("button", {name: "下载模板"}).click(),
+        ]);
+        if (await download.failure()) throw Error("Excel download failed");
+      } else await page.locator("tbody tr").first().waitFor();
       if (name === "sales") {
         await page.getByRole("button", { name: /新增销售/ }).click();
         const form = page.locator("form.trade");
@@ -56,6 +78,13 @@ async function capture() {
       }
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: path.join(staging, name + ".png"), animations: "disabled", fullPage: true });
+      if (name === "sales") {
+        await page.getByRole("button", {name:"打印",exact:true}).first().click();
+        const dialog = page.locator("dialog.preview-sheet");
+        await dialog.waitFor();
+        await page.screenshot({path:path.join(staging,"print.png"),animations:"disabled"});
+        await dialog.getByRole("button",{name:"关闭"}).click();
+      }
       if (name === "production") {
         await page.getByRole("button", { name: "新增生产工单" }).click();
         const form = page.locator("form.production");

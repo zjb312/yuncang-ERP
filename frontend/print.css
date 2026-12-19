@@ -1,0 +1,51 @@
+.preview-sheet {
+  border: 0;
+  border-radius: 12px;
+  padding: 0;
+  width: min(210mm, 96vw);
+  max-height: 94vh;
+  color: #18304b;
+  background: white;
+  overflow-wrap: anywhere;
+}
+.preview-sheet::backdrop { background: #0a1b32aa }
+.preview-sheet .print-actions {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 14px 24px;
+  background: #f1f5fa;
+}
+.preview-sheet .print-actions b { margin-right: auto }
+.preview-sheet .paper { padding: 12mm; min-height: 140mm }
+.preview-sheet .mast, .preview-sheet .signatures {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.preview-sheet .mast { border-bottom: 2px solid currentColor; padding-bottom: 12px }
+.preview-sheet h2 { justify-content: center; letter-spacing: 6px; margin: 26px 0; font-size: 24px }
+.preview-sheet .facts {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 18px;
+  margin-bottom: 22px;
+}
+.preview-sheet small { display: inline-block; width: 6em; color: #56687c; font-size: 13px }
+.preview-sheet table { width: 100%; min-width: 0; border-collapse: collapse; white-space: normal; font-size: 13px }
+.preview-sheet :is(th,td) { text-align: left; border: 1px solid #8e9cab; padding: 10px 7px; white-space: normal }
+.preview-sheet :is(th,td):last-child { text-align: right }
+.preview-sheet .amount { text-align: right; font-weight: bold; font-size: 17px; margin-top: 18px }
+.preview-sheet .signatures { margin-top: 44px }
+.preview-sheet .signatures div { flex: 1; padding-bottom: 8px; border-bottom: 1px solid #8e9cab }
+.preview-sheet tr, .preview-sheet .signoff { break-inside: avoid }
+@page { size: A4; margin: 16mm 14mm }
+@media print {
+  body:has(.preview-sheet) { background: white; height: auto; overflow: visible }
+  body:has(.preview-sheet) #app { display: none }
+  .preview-sheet[open] { position: static; margin: 0; width: 100%; max-width: none; max-height: none; overflow: visible; color: black }
+  .preview-sheet .paper { padding: 0 }
+  .preview-sheet .print-actions, .preview-sheet::backdrop { display: none }
+}

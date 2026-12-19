@@ -5,7 +5,8 @@ import time
 from contextlib import asynccontextmanager, contextmanager, closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
+from decimal import Decimal
 
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.exceptions import RequestValidationError
@@ -33,6 +34,17 @@ TRADES = ("sales", "purchases")
 
 
 def upgrade(db):
+    for table, columns in {
+        "counts": """warehouse_id INTEGER NOT NULL REFERENCES warehouses,
+                     product_id INTEGER NOT NULL REFERENCES products, expected INTEGER, actual INTEGER""",
+        "returns": """kind TEXT NOT NULL, order_id INTEGER NOT NULL, product_id INTEGER REFERENCES products,
+                      qty INTEGER, warehouse_id INTEGER REFERENCES warehouses, cents INTEGER NOT NULL""",
+        "payments": "kind TEXT NOT NULL, order_id INTEGER NOT NULL, cents INTEGER NOT NULL",
+    }.items():
+        db.execute(f"""CREATE TABLE IF NOT EXISTS {table}(id INTEGER PRIMARY KEY, no TEXT UNIQUE,
+                      created_at TEXT, reason TEXT, {columns})""")
+        if table != "counts":
+            db.execute(f"CREATE INDEX IF NOT EXISTS {table}_order ON {table}(kind, order_id)")
     if db.execute("SELECT 1 FROM sqlite_master WHERE name='stocks'").fetchone():
         return
     for table in ("warehouses", "categories"):
@@ -204,7 +216,30 @@ class Movement(Form):
     reason: Required
 
 
-FORMS = dict(categories=Named, warehouses=Named, transfers=Transfer, boms=Bom,
+class Count(Form):
+    warehouse_id: Positive
+    product_id: Positive
+    expected: int = Field(ge=0, le=2**53-1)
+    actual: int = Field(ge=0, le=10**9)
+    reason: str = ""
+
+
+class Reference(Form):
+    kind: Literal["sales", "purchases"]
+    order_id: Positive
+    reason: str = ""
+
+
+class RefundGoods(Reference):
+    product_id: Positive
+    qty: Positive
+
+
+class Payment(Reference):
+    cents: int = Field(strict=True, ge=-(2**53-1), le=2**53-1)
+
+
+FORMS = dict(counts=Count, returns=RefundGoods, payments=Payment, categories=Named, warehouses=Named, transfers=Transfer, boms=Bom,
              products=Product, customers=Partner, suppliers=Partner, employees=Employee,
              sales=Trade, purchases=Trade, production=Production, movements=Movement)
 
@@ -242,17 +277,41 @@ def logout(token=Depends(authorize)):
     return {"ok": True}
 
 
+def line_cents(line):
+    return int(Decimal(str(line["price"])) * 100) * line["qty"]
+
+
+def enrich_orders(db, kind, rows, key=None):
+    orders = {o["id"]: o for o in rows}
+    for order in rows:
+        order["items"] = [{k: order[k] for k in ("product_id", "qty", "price")}]
+    where, args = (" WHERE order_id=?", (key,)) if key else ("", ())
+    for row in db.execute(f"SELECT order_id, product_id, qty, price FROM {kind}_extras{where} ORDER BY id", args):
+        item = dict(row)
+        orders[item.pop("order_id")]["items"].append(item)
+    where += " AND kind=?" if key else " WHERE kind=?"
+    returned = {(r[0], r[1]): r[2] for r in db.execute(
+        f"SELECT order_id,product_id,SUM(qty) FROM returns{where} GROUP BY order_id,product_id", (*args, kind))}
+    paid = dict(db.execute(f"SELECT order_id,SUM(cents) FROM payments{where} GROUP BY order_id", (*args, kind)))
+    for order in rows:
+        if order["status"] not in ("已发货", "已入库"):
+            continue
+        total = credit = 0
+        for line in order["items"]:
+            line["returned_qty"] = returned.get((order["id"], line["product_id"]), 0)
+            total += line_cents(line)
+            credit += line_cents(dict(line, qty=line["returned_qty"]))
+        settled = paid.get(order["id"], 0)
+        order.update(total_cents=total, returned_cents=credit, paid_cents=settled,
+                     due_cents=total-credit-settled)
+
+
 @app.get("/api/state")
 def state(token=Depends(authorize)):
     with database(False) as db:
         result = {t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY id DESC")] for t in FORMS}
         for table in TRADES:
-            orders = {o["id"]: o for o in result[table]}
-            for order in orders.values():
-                order["items"] = [{k: order[k] for k in ("product_id", "qty", "price")}]
-            for row in db.execute(f"SELECT order_id, product_id, qty, price FROM {table}_extras ORDER BY id"):
-                item = dict(row)
-                orders[item.pop("order_id")]["items"].append(item)
+            enrich_orders(db, table, result[table])
         result["stocks"] = [dict(r) for r in db.execute("SELECT * FROM stocks ORDER BY warehouse_id,product_id")]
         for table in ("production", "boms"):
             by_id = {r["id"]: r for r in result[table]}
@@ -289,6 +348,39 @@ def expand_bom(db, data):
                 material_qty=items[0]["qty"]), items
 
 
+def post_document(db, table, values):
+    prefix = {"counts": "CT", "returns": "RT", "payments": "PM"}[table]
+    seq = db.execute(f"SELECT COALESCE(MAX(id),0)+1 FROM {table}").fetchone()[0]
+    values.update(no=f"{prefix}{seq:06d}", created_at=now())
+    if table == "counts":
+        pid, wh = values["product_id"], values["warehouse_id"]
+        stock = db.execute("SELECT qty FROM stocks WHERE product_id=? AND warehouse_id=?", (pid, wh)).fetchone()
+        if (stock[0] if stock else 0) != values["expected"]:
+            raise HTTPException(409, "账面库存已变化，请刷新后重新盘点")
+        delta = values["actual"] - values["expected"]
+        if delta:
+            move(db, pid, delta, "库存盘点 " + values["no"], wh)
+        return
+    kind, key = values["kind"], values["order_id"]
+    row = db.execute(f"SELECT * FROM {kind} WHERE id=?", (key,)).fetchone()
+    if not row or row["status"] not in ("已发货", "已入库"):
+        raise HTTPException(409, "仅已发货或已入库的单据可以退货或结算")
+    order = dict(row)
+    enrich_orders(db, kind, [order], key)
+    if table == "payments":
+        cents, due = values["cents"], order["due_cents"]
+        if not (0 < cents <= due or due <= cents < 0):
+            raise HTTPException(409, "金额必须与待结算方向一致且不超过未结余额")
+        return
+    pid, qty = values["product_id"], values["qty"]
+    line = next((item for item in order["items"] if item["product_id"] == pid), None)
+    if not line or qty > line["qty"] - line["returned_qty"]:
+        raise HTTPException(409, "商品不属于原单或超过可退数量")
+    values.update(warehouse_id=order["warehouse_id"], cents=line_cents(dict(line, qty=qty)))
+    label = "销售退货" if kind == "sales" else "采购退货"
+    move(db, pid, qty if kind == "sales" else -qty, f"{label} {values['no']} {order['no']}", order["warehouse_id"])
+
+
 def insert(db, table, data):
     if table not in FORMS:
         raise HTTPException(404, "未知模块")
@@ -301,6 +393,8 @@ def insert(db, table, data):
         values = FORMS[table].model_validate(data).model_dump()
         if table == "production":
             items = [dict(material_id=values["material_id"], qty=values["material_qty"])]
+    if table in ("counts", "payments", "returns"):
+        post_document(db, table, values)
     if table == "boms":
         items = values.pop("items")
         ids = {item["material_id"] for item in items}
@@ -313,6 +407,8 @@ def insert(db, table, data):
         values.update(no=f"TR{number:06d}", created_at=now())
     if table in TRADES:
         items = values.pop("items")
+        if sum(map(line_cents, items)) > 2**53-1:
+            raise HTTPException(422, "订单总金额超过可精确显示的范围")
         if len({x["product_id"] for x in items}) != len(items):
             raise HTTPException(422, "同一商品请合并数量后再保存")
         values.update(items[0])
@@ -430,3 +526,7 @@ def seed(db):
     insert(db, "transfers", dict(from_id=1, to_id=2, product_id=5, qty=30))
     insert(db, "boms", dict(product_id=5, items=[dict(material_id=1, qty=2), dict(material_id=3, qty=4)]))
     insert(db, "production", dict(bom_id=1, qty=10))
+
+
+from excel_io import register as register_excel
+register_excel(app, authorize, state, database, insert)

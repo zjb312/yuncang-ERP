@@ -1,4 +1,5 @@
 <script setup>
+import { printDocument } from './print.js';
 import { computed, ref } from "vue";
 import { Search, Plus, Trash2, X } from "lucide-vue-next";
 
@@ -95,7 +96,7 @@ function change(row, action, label) {
                   <button :disabled="busy" @click="change(row,'cancel','取消')">取消</button>
                 </div>
                 <button v-else-if="row.status === '生产中'" :disabled="busy" @click="change(row,'finish','完工入库')">完工入库</button>
-                <template v-else>—</template>
+                <button @click="printDocument('production',row,db)">打印</button>
               </td>
             </template>
           </tr>

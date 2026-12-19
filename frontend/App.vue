@@ -1,8 +1,16 @@
 <script setup>
+import ExcelPanel from "./ExcelPanel.vue";
+import Operations from "./Operations.vue";
+import { printDocument } from "./print.js";
 import Production from "./Production.vue";
 import { ref, computed, onMounted } from "vue";
 import {
   Layers,
+  Undo2,
+  Redo2,
+  ClipboardCheck,
+  Wallet,
+  FileSpreadsheet,
   Warehouse,
   Tags,
   ClipboardList,
@@ -40,6 +48,9 @@ const pages = {
     PackageOpen,
     "no partner_id warehouse_id product_id qty price amount status created_at",
   ],
+  saleReturns: ["销售退货", Undo2],
+  purchaseReturns: ["采购退货", Redo2],
+  finance: ["财务管理", Wallet],
   production: [
     "生产工单",
     Factory,
@@ -52,6 +63,7 @@ const pages = {
     "sku name category_id unit stock min_stock warning",
     "仓储管理",
   ],
+  counts: ["库存盘点", ClipboardCheck],
   transfers: [
     "仓库调拨",
     Repeat2,
@@ -67,6 +79,7 @@ const pages = {
   customers: ["客户管理", Contact, "name contact phone", "企业资料"],
   suppliers: ["供应商管理", Truck, "name contact phone"],
   employees: ["人事管理", Users, "name department position phone"],
+  excel: ["Excel 导入导出", FileSpreadsheet],
 };
 const fields = {
   no: "单据编号",
@@ -401,19 +414,34 @@ onMounted(() => {
           <component :is="v[1]" />{{ v[0] }}
         </button>
       </template>
-      <footer>云仓管理系统　v1.2</footer>
+      <footer>云仓管理系统　v1.3</footer>
     </aside>
     <main>
       <header>
         <Menu class="mobile" @click="mobile = true" />云仓 ERP <ChevronRight />
-        <strong>{{ page[0] }}</strong
-        ><i /><button title="刷新" @click="run()"><RefreshCw /></button
+        <strong>{{ page[0] }}</strong><i /><button title="刷新" @click="run()">
+          <RefreshCw /></button
         ><b class="avatar">A</b> admin
         <button title="退出登录" @click="run('logout', {})"><LogOut /></button>
       </header>
       <article>
+        <ExcelPanel v-if="tab === 'excel'" :db="db" :run="run" />
+        <Operations
+          v-else-if="
+            ['saleReturns', 'purchaseReturns', 'counts', 'finance'].includes(
+              tab,
+            )
+          "
+          :key="tab"
+          :tab="tab"
+          :title="page[0]"
+          :db="db"
+          :busy="busy"
+          :error="error"
+          :run="run"
+        />
         <Production
-          v-if="['production', 'boms'].includes(tab)"
+          v-else-if="['production', 'boms'].includes(tab)"
           :key="tab"
           :tab="tab"
           :db="db"
@@ -574,7 +602,12 @@ onMounted(() => {
                     <th
                       v-if="
                         trade ||
-                        ['products', 'categories', 'warehouses'].includes(tab)
+                        [
+                          'products',
+                          'categories',
+                          'warehouses',
+                          'transfers',
+                        ].includes(tab)
                       "
                     >
                       操作
@@ -603,18 +636,19 @@ onMounted(() => {
                     <td v-if="tab === 'products'">
                       <button @click="openForm(r)">修改分类</button>
                     </td>
-                    <td v-if="trade">
-                      <div v-if="actions[r.status]" class="flex">
-                        <button @click="change(r, actions[r.status])">
-                          {{ actions[r.status][1] }}</button
-                        ><button
-                          v-if="r.status !== '生产中'"
-                          @click="change(r, ['cancel', '取消'])"
-                        >
-                          取消
-                        </button>
+                    <td v-if="trade || tab === 'transfers'">
+                      <div class="flex">
+                        <div v-if="actions[r.status]" class="flex">
+                          <button @click="change(r, actions[r.status])">
+                            {{ actions[r.status][1] }}</button><button
+                            v-if="r.status !== '生产中'"
+                            @click="change(r, ['cancel', '取消'])"
+                          >
+                            取消
+                          </button>
+                        </div>
+                        <button @click="printDocument(tab, r, db)">打印</button>
                       </div>
-                      <template v-else>—</template>
                     </td>
                   </tr>
                 </tbody>
@@ -770,9 +804,7 @@ onMounted(() => {
           </div>
           <div class="flex order-total">
             共
-            {{
-              form.items.filter((x) => x.product_id).length
-            }}
+            {{ form.items.filter((x) => x.product_id).length }}
             种商品<i />订单合计
             <strong>¥ {{ total(form.items) }}</strong>
           </div>
