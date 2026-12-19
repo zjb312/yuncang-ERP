@@ -1,0 +1,59 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+
+from fastapi.testclient import TestClient
+import main
+
+
+class ERPTests(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(main, "DB", Path(tmp)/"test.db"))
+        self.enterContext(patch.dict(main.os.environ, {"ERP_PASSWORD": "admin"}))
+        self.client = self.enterContext(TestClient(main.app))
+        token = self.client.post("/api/login", json={"username":"admin","password":"admin"}).json()["token"]
+        self.client.headers["Authorization"] = f"Bearer {token}"
+
+    def post(self, path, data=None, code=200):
+        res = self.client.post("/api/"+path, json=data)
+        self.assertEqual(res.status_code, code, res.text)
+        return res.json().get("id")
+
+    def state(self):
+        return self.client.get("/api/state").json()
+
+    def stock(self, pid):
+        return next(p["stock"] for p in self.state()["products"] if p["id"] == pid)
+
+    def test_workflow(self):
+        a = self.post("products", dict(sku="A",name="材料",unit="米"))
+        b = self.post("products", dict(sku="B",name="成品",unit="件"))
+        po = self.post("purchases", dict(partner_id=1,product_id=a,qty=10,price=1.2))
+        self.post(f"purchases/{po}/receive")
+        mo = self.post("production", dict(material_id=a,material_qty=6,product_id=b,qty=3))
+        self.post(f"production/{mo}/finish", code=409)
+        self.post(f"production/{mo}/start")
+        self.post(f"production/{mo}/finish")
+        self.assertEqual(self.stock(a), 4)
+        self.assertEqual(self.stock(b), 3)
+        so = self.post("sales", dict(partner_id=1,product_id=b,qty=4,price=10))
+        before = self.state()
+        self.post(f"sales/{so}/ship", code=409)
+        self.assertEqual(self.state(), before)
+        self.post("movements", dict(product_id=b,qty=2,reason="盘盈"))
+        with ThreadPoolExecutor(2) as pool:
+            codes = list(pool.map(lambda _: self.client.post(f"/api/sales/{so}/ship").status_code, range(2)))
+        self.assertEqual(sorted(codes), [200,409])
+        self.assertEqual(self.stock(b), 1)
+
+    def test_controls(self):
+        self.post("sales/2/cancel")
+        self.post("sales/2/ship", code=409)
+        self.post("products", dict(sku="YC-0001",name="重复",unit="台"),409)
+        self.post("movements", dict(product_id=1,qty=0,reason="测试"),422)
+        self.post("sales", {},422)
+        self.post("logout")
+        self.assertEqual(self.client.get("/api/state").status_code,401)

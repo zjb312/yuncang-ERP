@@ -1,0 +1,270 @@
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import asynccontextmanager, contextmanager, closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Annotated
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+DB = Path(os.getenv("DB_PATH", Path(__file__).parent / "data/erp.db"))
+ORDERS = {"sales": ("SO", "待发货"), "purchases": ("PO", "待入库"), "production": ("MO", "待生产")}
+
+
+def now():
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
+
+
+@contextmanager
+def database(write=True):
+    with closing(sqlite3.connect(DB, timeout=10)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+        yield db
+
+
+def initialize():
+    DB.parent.mkdir(parents=True, exist_ok=True)
+    with database() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, expires REAL)")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='products'").fetchone():
+            return
+        db.execute("""CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE COLLATE NOCASE,
+                    name TEXT, unit TEXT, stock INTEGER CHECK(stock>=0), min_stock INTEGER)""")
+        db.execute("""CREATE TABLE movements(id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES products,
+                    qty INTEGER, reason TEXT, balance INTEGER, created_at TEXT)""")
+        db.execute("CREATE TABLE employees(id INTEGER PRIMARY KEY,name TEXT,department TEXT,position TEXT,phone TEXT)")
+        for table in ("customers", "suppliers"):
+            db.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY,name TEXT,contact TEXT,phone TEXT)")
+        for table in ORDERS:
+            if table == "production":
+                extra = "material_id INTEGER REFERENCES products,material_qty INTEGER"
+            else:
+                partner = "customers" if table == "sales" else "suppliers"
+                extra = f"partner_id INTEGER REFERENCES {partner},price REAL"
+            db.execute(f"""CREATE TABLE {table}(id INTEGER PRIMARY KEY,no TEXT UNIQUE,status TEXT,created_at TEXT,
+                        product_id INTEGER REFERENCES products,qty INTEGER,{extra})""")
+        seed(db)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    initialize()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+@app.exception_handler(ValidationError)
+def invalid(request, exc):
+    return JSONResponse({"detail": "请检查必填项、数量和价格格式"}, status_code=422)
+
+
+@app.exception_handler(sqlite3.IntegrityError)
+def conflict(request, exc):
+    return JSONResponse({"detail": "商品编码重复或关联记录不存在"}, status_code=409)
+
+
+class Form(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, str_max_length=120, extra="forbid")
+
+
+Required = Annotated[str, Field(min_length=1)]
+Positive = Annotated[int, Field(gt=0, le=10**9)]
+
+
+class Login(BaseModel):
+    username: str
+    password: str
+
+
+class Product(Form):
+    sku: Required
+    name: Required
+    unit: Required
+    stock: int = Field(default=0, ge=0, le=10**9)
+    min_stock: int = Field(default=0, ge=0, le=10**9)
+
+
+class Partner(Form):
+    name: Required
+    contact: str = ""
+    phone: str = ""
+
+
+class Employee(Form):
+    name: Required
+    department: Required
+    position: Required
+    phone: str = ""
+
+
+class Order(Form):
+    product_id: Positive
+    qty: Positive
+
+
+class Trade(Order):
+    partner_id: Positive
+    price: float = Field(ge=0, le=10**9, multiple_of=0.01)
+
+
+class Production(Order):
+    material_id: Positive
+    material_qty: Positive
+
+
+class Movement(Form):
+    product_id: Positive
+    qty: int = Field(ge=-10**9, le=10**9)
+    reason: Required
+
+
+FORMS = dict(products=Product, customers=Partner, suppliers=Partner, employees=Employee,
+             sales=Trade, purchases=Trade, production=Production, movements=Movement)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+@app.post("/api/login")
+def login(form: Login):
+    if form.username != "admin" or form.password != os.getenv("ERP_PASSWORD", "admin"):
+        raise HTTPException(401, "账号或密码错误")
+    token = secrets.token_urlsafe(32)
+    with database() as db:
+        db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
+        db.execute("INSERT INTO sessions VALUES (?,?)", (token, time.time()+43200))
+    return {"token": token}
+
+
+def authorize(authorization: str = Header("")):
+    token = authorization.removeprefix("Bearer ")
+    with database(False) as db:
+        if not authorization.startswith("Bearer ") or not db.execute(
+            "SELECT 1 FROM sessions WHERE token=? AND expires>?", (token, time.time())
+        ).fetchone():
+            raise HTTPException(401, "请重新登录")
+    return token
+
+
+@app.post("/api/logout")
+def logout(token=Depends(authorize)):
+    with database() as db:
+        db.execute("DELETE FROM sessions WHERE token=?", (token,))
+    return {"ok": True}
+
+
+@app.get("/api/state")
+def state(token=Depends(authorize)):
+    with database(False) as db:
+        return {t: [dict(r) for r in db.execute(f"SELECT * FROM {t} ORDER BY id DESC")] for t in FORMS}
+
+
+def move(db, product_id, qty, reason):
+    if not qty:
+        raise HTTPException(422, "调整数量不能为零")
+    row = db.execute("""UPDATE products SET stock=stock+? WHERE id=? AND stock+?>=0
+                        RETURNING stock""", (qty, product_id, qty)).fetchone()
+    if not row:
+        raise HTTPException(409, "库存不足或商品不存在")
+    return db.execute("INSERT INTO movements VALUES(NULL,?,?,?,?,?)",
+                      (product_id, qty, reason, row[0], now())).lastrowid
+
+
+def insert(db, table, data):
+    if table not in FORMS:
+        raise HTTPException(404, "未知模块")
+    values = FORMS[table].model_validate(data).model_dump()
+    if table == "movements":
+        return move(db, **values)
+    if table == "production" and values["product_id"] == values["material_id"]:
+        raise HTTPException(422, "原料和成品不能相同")
+    if table in ORDERS:
+        prefix, status = ORDERS[table]
+        number = db.execute(f"SELECT COALESCE(MAX(id),0)+1 FROM {table}").fetchone()[0]
+        values.update(no=f"{prefix}{now()[:10].replace('-', '')}{number:04d}", status=status, created_at=now())
+    if table == "products":
+        opening = values["stock"]
+        values["stock"] = 0
+    columns = ",".join(values)
+    marks = ",".join("?" for _ in values)
+    key = db.execute(f"INSERT INTO {table} ({columns}) VALUES ({marks})", tuple(values.values())).lastrowid
+    if table == "products" and opening:
+        move(db, key, opening, "期初库存")
+    return key
+
+
+@app.post("/api/{table}")
+def create(table: str, data: dict, token=Depends(authorize)):
+    with database() as db:
+        return {"id": insert(db, table, data)}
+
+
+def transition(db, table, key, action):
+    if table not in ORDERS:
+        raise HTTPException(404, "未知模块")
+    order = db.execute(f"SELECT * FROM {table} WHERE id=?", (key,)).fetchone()
+    if not order:
+        raise HTTPException(404, "单据不存在")
+    if action == "cancel" and order["status"] == ORDERS[table][1]:
+        status = "已取消"
+    else:
+        rules = {
+            ("sales", "待发货", "ship"): ("已发货", -1, "销售出库"),
+            ("purchases", "待入库", "receive"): ("已入库", 1, "采购入库"),
+            ("production", "待生产", "start"): ("生产中", -1, "生产领料"),
+            ("production", "生产中", "finish"): ("已完工", 1, "完工入库"),
+        }
+        rule = rules.get((table, order["status"], action))
+        if not rule:
+            raise HTTPException(409, "当前单据状态不允许此操作")
+        status, sign, label = rule
+        pid, qty = ("material_id", "material_qty") if action == "start" else ("product_id", "qty")
+        move(db, order[pid], sign * order[qty], f"{label} {order['no']}")
+    db.execute(f"UPDATE {table} SET status=? WHERE id=?", (status, key))
+
+
+@app.post("/api/{table}/{key}/{action}")
+def act(table: str, key: Positive, action: str, token=Depends(authorize)):
+    with database() as db:
+        transition(db, table, key, action)
+    return {"id": key}
+
+
+def seed(db):
+    for i, (name, unit, stock, minimum) in enumerate([
+        ("铝合金板材", "张", 380, 100), ("不锈钢螺钉", "盒", 15, 30),
+        ("防滑硅胶垫", "片", 320, 80), ("加厚包装箱", "个", 45, 50),
+        ("折叠笔记本支架", "台", 126, 30), ("桌面增高架", "台", 80, 20),
+        ("铝合金理线夹", "套", 215, 50), ("显示器支架", "台", 105, 25)
+    ], 1):
+        insert(db, "products", dict(sku=f"YC-{i:04d}", name=name, unit=unit, stock=stock, min_stock=minimum))
+    for table, names in [("customers", ["云帆办公", "杭州启明科技", "星河商贸"]),
+                         ("suppliers", ["华东铝业", "瑞丰五金", "嘉禾包装"])]:
+        for name, contact in zip(names, ["王经理", "陈经理", "李经理"]):
+            insert(db, table, dict(name=name, contact=contact))
+    for name, department, position in [("林晓晨", "仓储部", "仓管员"), ("周明", "生产部", "车间主管"),
+                                       ("陈雨", "销售部", "销售经理"), ("李欣", "采购部", "采购员")]:
+        insert(db, "employees", dict(name=name, department=department, position=position))
+    for table, items in [("sales", [(5, 20, 89), (6, 36, 129), (8, 15, 239), (7, 50, 28)]),
+                         ("purchases", [(1, 50, 26), (2, 100, 12), (4, 200, 3)])]:
+        for i, (pid, qty, price) in enumerate(items):
+            insert(db, table, dict(partner_id=i%3+1, product_id=pid, qty=qty, price=price))
+    for pid, qty in [(5, 25), (6, 40), (8, 30)]:
+        insert(db, "production", dict(product_id=pid, qty=qty, material_id=1, material_qty=qty*2))
+    transition(db, "purchases", 1, "receive")
+    transition(db, "production", 1, "start")
+    transition(db, "production", 1, "finish")
+    transition(db, "production", 2, "start")
+    transition(db, "sales", 1, "ship")

@@ -1,0 +1,28 @@
+services:
+  api:
+    build:
+      context: ./backend
+      args:
+        REGISTRY: ${REGISTRY:-docker.m.daocloud.io/library}
+    environment:
+      DB_PATH: /data/erp.db
+      ERP_PASSWORD: ${ERP_PASSWORD:-admin}
+    volumes:
+      - ./backend/data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
+    restart: unless-stopped
+  web:
+    build:
+      context: ./frontend
+      args:
+        REGISTRY: ${REGISTRY:-docker.m.daocloud.io/library}
+    ports:
+      - "127.0.0.1:8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
