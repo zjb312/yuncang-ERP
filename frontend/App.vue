@@ -1,7 +1,12 @@
 <script setup>
+import Production from "./Production.vue";
 import { ref, computed, onMounted } from "vue";
 import {
   Layers,
+  Warehouse,
+  Tags,
+  ClipboardList,
+  Repeat2,
   LayoutDashboard,
   ShoppingCart,
   PackageOpen,
@@ -27,36 +32,49 @@ const pages = {
   sales: [
     "销售订单",
     ShoppingCart,
-    "no partner_id product_id qty price amount status created_at",
+    "no partner_id warehouse_id product_id qty price amount status created_at",
     "业务管理",
   ],
   purchases: [
     "采购订单",
     PackageOpen,
-    "no partner_id product_id qty price amount status created_at",
+    "no partner_id warehouse_id product_id qty price amount status created_at",
   ],
   production: [
     "生产工单",
     Factory,
     "no product_id qty material_id material_qty status created_at",
   ],
+  boms: ["物料清单", ClipboardList],
   products: [
     "商品库存",
     Boxes,
-    "sku name unit stock min_stock warning",
+    "sku name category_id unit stock min_stock warning",
     "仓储管理",
+  ],
+  transfers: [
+    "仓库调拨",
+    Repeat2,
+    "no from_id to_id product_id qty created_at",
   ],
   movements: [
     "库存流水",
     ArrowLeftRight,
-    "created_at product_id qty balance reason",
+    "created_at warehouse_id product_id qty balance reason",
   ],
+  warehouses: ["仓库管理", Warehouse, "name"],
+  categories: ["商品分类", Tags, "name"],
   customers: ["客户管理", Contact, "name contact phone", "企业资料"],
   suppliers: ["供应商管理", Truck, "name contact phone"],
   employees: ["人事管理", Users, "name department position phone"],
 };
 const fields = {
   no: "单据编号",
+  warehouse_id: "仓库",
+  category_id: "商品分类",
+  from_id: "调出仓库",
+  to_id: "调入仓库",
+  local_stock: "本仓库存",
   product_id: "商品",
   qty: "数量",
   price: "单价 (元)",
@@ -68,10 +86,10 @@ const fields = {
   sku: "商品编码",
   name: "名称",
   unit: "单位",
-  stock: "库存数量",
+  stock: "总库存",
   min_stock: "安全库存",
   warning: "库存状态",
-  balance: "结存",
+  balance: "本仓结存",
   reason: "变动原因",
   contact: "联系人",
   phone: "联系电话",
@@ -93,7 +111,53 @@ const db = ref(null),
   mobile = ref(false);
 const login = ref({ username: "admin", password: "" });
 const page = computed(() => pages[tab.value]);
-const cols = computed(() => page.value[2]?.split(" ") || []);
+const warehouse = ref(0);
+const category = ref(0);
+const editing = ref(null);
+const cols = computed(() => {
+  const keys = page.value[2]?.split(" ") || [];
+  if (tab.value === "products" && warehouse.value)
+    keys.splice(keys.indexOf("stock"), 0, "local_stock");
+  return keys;
+});
+const stocks = computed(
+  () =>
+    new Map(
+      db.value.stocks.map((x) => [x.warehouse_id + ":" + x.product_id, x.qty]),
+    ),
+);
+const stockAt = (w, id) => stocks.value.get(w + ":" + id) ?? 0;
+function openForm(row = null) {
+  editing.value = row;
+  error.value = "";
+  const location = warehouse.value || 1;
+  if (row) form.value = { category_id: row.category_id ?? null };
+  else if (trade.value)
+    form.value = { items: [newItem()], warehouse_id: location };
+  else if (tab.value === "products")
+    form.value = {
+      warehouse_id: location,
+      stock: 0,
+      min_stock: 0,
+      category_id: category.value > 0 ? category.value : null,
+    };
+  else if (tab.value === "movements") form.value = { warehouse_id: location };
+  else if (tab.value === "transfers") form.value = { from_id: location };
+  else form.value = {};
+}
+function save() {
+  if (tab.value === "transfers") {
+    if (form.value.from_id === form.value.to_id) {
+      error.value = "调入和调出仓库不能相同";
+      return;
+    }
+    if (!confirm("保存后将立即调拨库存，确定继续？")) return;
+  }
+  run(
+    editing.value ? "products/" + editing.value.id + "/categorize" : tab.value,
+    form.value,
+  );
+}
 const trade = computed(() => ["sales", "purchases"].includes(tab.value));
 const newItem = () => ({ product_id: "", qty: 1, price: "" });
 const product = (id) => db.value.products.find((x) => x.id === id);
@@ -106,13 +170,32 @@ function total(items) {
   }
   return String(cents / 100n) + "." + String(cents % 100n).padStart(2, "0");
 }
-const inputs = computed(() => trade.value ? ["partner_id"] :
-  cols.value.filter(
-    (k) =>
-      !["no", "status", "created_at", "amount", "warning", "balance"].includes(
-        k,
-      ),
-  ),
+const inputs = computed(() =>
+  editing.value
+    ? ["category_id"]
+    : trade.value
+      ? ["partner_id", "warehouse_id"]
+      : tab.value === "products"
+        ? [
+            "sku",
+            "name",
+            "category_id",
+            "unit",
+            "warehouse_id",
+            "stock",
+            "min_stock",
+          ]
+        : cols.value.filter(
+            (k) =>
+              ![
+                "no",
+                "status",
+                "created_at",
+                "amount",
+                "warning",
+                "balance",
+              ].includes(k),
+          ),
 );
 const label = (k) =>
   k === "partner_id"
@@ -123,12 +206,18 @@ const label = (k) =>
       ? "姓名"
       : fields[k];
 const options = (k, t) =>
-  k === "partner_id"
-    ? db.value[t === "sales" ? "customers" : "suppliers"]
-    : db.value.products;
+  k === "category_id"
+    ? db.value.categories
+    : ["warehouse_id", "from_id", "to_id"].includes(k)
+      ? db.value.warehouses
+      : k === "partner_id"
+        ? db.value[t === "sales" ? "customers" : "suppliers"]
+        : db.value.products;
 const numeric = (k) =>
   ["qty", "price", "stock", "min_stock", "material_qty"].includes(k);
 function display(r, k, t = tab.value) {
+  if (k === "local_stock") return stockAt(warehouse.value, r.id);
+  if (k === "category_id" && !r[k]) return "未分类";
   if (r.items) {
     if (k === "amount") return total(r.items);
     if (k === "qty" || k === "product_id" || k === "price")
@@ -142,16 +231,41 @@ function display(r, k, t = tab.value) {
   return r[k] ?? "—";
 }
 const rows = computed(() =>
-  db.value[tab.value].filter((r) =>
-    r.items?.some((item) =>
-      product(item.product_id)?.sku.toLowerCase().includes(keyword.value.trim().toLowerCase())
-    ) || cols.value.some((k) =>
-      String(display(r, k))
-        .toLowerCase()
-        .includes(keyword.value.trim().toLowerCase()),
+  db.value[tab.value]
+    .filter((r) => {
+      if (tab.value === "products")
+        return !category.value || (r.category_id ?? -1) === category.value;
+      if (!warehouse.value) return true;
+      if (tab.value === "transfers")
+        return [r.from_id, r.to_id].includes(warehouse.value);
+      return r.warehouse_id === warehouse.value;
+    })
+    .filter(
+      (r) =>
+        r.items?.some((item) =>
+          product(item.product_id)
+            ?.sku.toLowerCase()
+            .includes(keyword.value.trim().toLowerCase()),
+        ) ||
+        cols.value.some((k) =>
+          String(display(r, k))
+            .toLowerCase()
+            .includes(keyword.value.trim().toLowerCase()),
+        ),
     ),
-  ),
 );
+function viewProducts(id) {
+  const byWarehouse = tab.value === "warehouses";
+  go("products");
+  if (byWarehouse) warehouse.value = id;
+  else category.value = id;
+}
+function countProducts(id) {
+  if (tab.value === "warehouses")
+    return db.value.stocks.filter((x) => x.warehouse_id === id && x.qty > 0)
+      .length;
+  return db.value.products.filter((x) => x.category_id === id).length;
+}
 const low = computed(() =>
   db.value.products.filter((x) => x.stock <= x.min_stock),
 );
@@ -213,6 +327,8 @@ async function api(path, data) {
   return obj;
 }
 function go(t) {
+  warehouse.value = category.value = 0;
+  editing.value = null;
   tab.value = t;
   mobile.value = false;
   keyword.value = "";
@@ -238,8 +354,10 @@ async function run(path, data) {
       }
     }
     db.value = await api("state");
+    return true;
   } catch (e) {
     error.value = e.message;
+    return false;
   } finally {
     busy.value = false;
   }
@@ -283,7 +401,7 @@ onMounted(() => {
           <component :is="v[1]" />{{ v[0] }}
         </button>
       </template>
-      <footer>云仓管理系统　v1.1</footer>
+      <footer>云仓管理系统　v1.2</footer>
     </aside>
     <main>
       <header>
@@ -294,177 +412,228 @@ onMounted(() => {
         <button title="退出登录" @click="run('logout', {})"><LogOut /></button>
       </header>
       <article>
-        <div class="title">
-          <h1>{{ tab === "home" ? "运营概览" : page[0] }}</h1>
-          <i />
-          <span v-if="tab === 'home'"><CalendarDays /> {{ day(0) }}</span>
-          <button
-            v-else
-            class="primary"
-            @click="
-              form = trade ? { items: [newItem()] } : {};
-              error = '';
-            "
-          >
-            <Plus />{{
-              tab === "movements"
-                ? "调整库存"
-                : "新增" +
-                  page[0]
-                    .replace("管理", "")
-                    .replace("人事", "员工")
-                    .replace("库存", "")
-            }}
-          </button>
-        </div>
-        <p class="error" v-if="error && !form">{{ error }}</p>
-        <template v-if="tab === 'home'">
-          <div class="stats">
-            <button
-              class="card"
-              v-for="[title, n, key, icon] in stats"
-              @click="go(key)"
-            >
-              <component :is="icon" />
-              <div>
-                {{ title }}<strong>{{ n }}</strong>
-              </div>
-              <i /><ChevronRight />
+        <Production
+          v-if="['production', 'boms'].includes(tab)"
+          :key="tab"
+          :tab="tab"
+          :db="db"
+          :busy="busy"
+          :error="error"
+          :run="run"
+        />
+        <template v-else>
+          <div class="title">
+            <h1>{{ tab === "home" ? "运营概览" : page[0] }}</h1>
+            <i />
+            <span v-if="tab === 'home'"><CalendarDays /> {{ day(0) }}</span>
+            <button v-else class="primary" @click="openForm()">
+              <Plus />{{
+                tab === "movements"
+                  ? "调整库存"
+                  : "新增" +
+                    page[0]
+                      .replace("管理", "")
+                      .replace("人事", "员工")
+                      .replace("库存", "")
+              }}
             </button>
           </div>
-          <div class="grid">
-            <section class="card">
-              <h3>
-                近七日出入库 <i /><small>● 入库　<em>● 出库</em></small>
-              </h3>
-              <div class="chart">
-                <div
-                  v-for="n in 5"
-                  class="line"
-                  :style="{ bottom: (n - 1) * 25 + '%' }"
-                >
-                  <small>{{ step * (n - 1) }}</small>
+          <p class="error" v-if="error && !form">{{ error }}</p>
+          <template v-if="tab === 'home'">
+            <div class="stats">
+              <button
+                class="card"
+                v-for="[title, n, key, icon] in stats"
+                @click="go(key)"
+              >
+                <component :is="icon" />
+                <div>
+                  {{ title }}<strong>{{ n }}</strong>
                 </div>
-                <div class="bars" v-for="d in chart">
+                <i /><ChevronRight />
+              </button>
+            </div>
+            <div class="grid">
+              <section class="card">
+                <h3>
+                  近七日出入库 <i /><small>● 入库　<em>● 出库</em></small>
+                </h3>
+                <div class="chart">
                   <div
-                    v-for="(n, j) in d.values"
-                    :style="{ height: (n / step) * 25 + '%' }"
-                    :title="(j ? '出库 ' : '入库 ') + n"
-                  ></div>
-                  <small>{{ d.date.slice(5) }}</small>
+                    v-for="n in 5"
+                    class="line"
+                    :style="{ bottom: (n - 1) * 25 + '%' }"
+                  >
+                    <small>{{ step * (n - 1) }}</small>
+                  </div>
+                  <div class="bars" v-for="d in chart">
+                    <div
+                      v-for="(n, j) in d.values"
+                      :style="{ height: (n / step) * 25 + '%' }"
+                      :title="(j ? '出库 ' : '入库 ') + n"
+                    ></div>
+                    <small>{{ d.date.slice(5) }}</small>
+                  </div>
                 </div>
-              </div>
-            </section>
+              </section>
+              <section class="card">
+                <h3>
+                  库存预警 <i /><button @click="go('products')">
+                    全部库存 <ArrowRight />
+                  </button>
+                </h3>
+                <div class="alert" v-for="x in low.slice(0, 4)">
+                  <Boxes />{{ x.name }}<i /><b>剩 {{ x.stock }} {{ x.unit }}</b>
+                </div>
+                <p v-if="!low.length">库存充足</p>
+              </section>
+            </div>
             <section class="card">
               <h3>
-                库存预警 <i /><button @click="go('products')">
-                  全部库存 <ArrowRight />
+                最近销售订单<i /><button @click="go('sales')">
+                  全部订单 <ArrowRight />
                 </button>
               </h3>
-              <div class="alert" v-for="x in low.slice(0, 4)">
-                <Boxes />{{ x.name }}<i /><b>剩 {{ x.stock }} {{ x.unit }}</b>
+              <div class="scroll">
+                <table>
+                  <thead>
+                    <tr>
+                      <th
+                        v-for="t in [
+                          '订单编号',
+                          '客户',
+                          '商品',
+                          '数量',
+                          '金额 (元)',
+                          '状态',
+                        ]"
+                      >
+                        {{ t }}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="r in db.sales.slice(0, 5)">
+                      <td
+                        v-for="k in [
+                          'no',
+                          'partner_id',
+                          'product_id',
+                          'qty',
+                          'amount',
+                          'status',
+                        ]"
+                      >
+                        <span :class="{ tag: k === 'status' }">{{
+                          display(r, k, "sales")
+                        }}</span>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
-              <p v-if="!low.length">库存充足</p>
+              <p v-if="!db.sales.length">暂无订单</p>
             </section>
-          </div>
-          <section class="card">
-            <h3>
-              最近销售订单<i /><button @click="go('sales')">
-                全部订单 <ArrowRight />
-              </button>
+          </template>
+          <section v-else class="card">
+            <h3 class="filters">
+              <Search /><input v-model="keyword" placeholder="搜索当前列表" />
+              <select
+                v-if="tab === 'products'"
+                v-model="category"
+                aria-label="筛选分类"
+              >
+                <option :value="0">全部分类</option>
+                <option :value="-1">未分类</option>
+                <option v-for="c in db.categories" :value="c.id">
+                  {{ c.name }}
+                </option>
+              </select>
+              <select
+                v-if="
+                  trade || ['products', 'movements', 'transfers'].includes(tab)
+                "
+                v-model="warehouse"
+                aria-label="筛选仓库"
+              >
+                <option :value="0">全部仓库</option>
+                <option v-for="w in db.warehouses" :value="w.id">
+                  {{ w.name }}
+                </option>
+              </select>
+              <i /><small>共 {{ rows.length }} 条</small>
             </h3>
             <div class="scroll">
               <table>
                 <thead>
                   <tr>
+                    <th v-for="k in cols">{{ label(k) }}</th>
+                    <th v-if="['categories', 'warehouses'].includes(tab)">
+                      {{ tab === "categories" ? "商品种类" : "在库商品种类" }}
+                    </th>
                     <th
-                      v-for="t in [
-                        '订单编号',
-                        '客户',
-                        '商品',
-                        '数量',
-                        '金额 (元)',
-                        '状态',
-                      ]"
+                      v-if="
+                        trade ||
+                        ['products', 'categories', 'warehouses'].includes(tab)
+                      "
                     >
-                      {{ t }}
+                      操作
                     </th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="r in db.sales.slice(0, 5)">
-                    <td
-                      v-for="k in [
-                        'no',
-                        'partner_id',
-                        'product_id',
-                        'qty',
-                        'amount',
-                        'status',
-                      ]"
-                    >
-                      <span :class="{ tag: k === 'status' }">{{
-                        display(r, k, "sales")
-                      }}</span>
+                  <tr v-for="r in rows" :key="r.id">
+                    <td v-for="k in cols">
+                      <span
+                        :class="{
+                          tag: ['status', 'warning'].includes(k),
+                          warn: display(r, k) === '库存偏低',
+                        }"
+                        >{{ display(r, k) }}</span
+                      >
+                    </td>
+                    <template v-if="['categories', 'warehouses'].includes(tab)">
+                      <td>{{ countProducts(r.id) }}</td>
+                      <td>
+                        <button @click="viewProducts(r.id)">
+                          查看商品 <ArrowRight />
+                        </button>
+                      </td>
+                    </template>
+                    <td v-if="tab === 'products'">
+                      <button @click="openForm(r)">修改分类</button>
+                    </td>
+                    <td v-if="trade">
+                      <div v-if="actions[r.status]" class="flex">
+                        <button @click="change(r, actions[r.status])">
+                          {{ actions[r.status][1] }}</button
+                        ><button
+                          v-if="r.status !== '生产中'"
+                          @click="change(r, ['cancel', '取消'])"
+                        >
+                          取消
+                        </button>
+                      </div>
+                      <template v-else>—</template>
                     </td>
                   </tr>
                 </tbody>
               </table>
             </div>
-            <p v-if="!db.sales.length">暂无订单</p>
+            <p v-if="!rows.length">暂无符合条件的数据</p>
           </section>
         </template>
-        <section v-else class="card">
-          <h3>
-            <Search /><input
-              v-model="keyword"
-              placeholder="搜索当前列表"
-            /><i /><small>共 {{ rows.length }} 条</small>
-          </h3>
-          <div class="scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th v-for="k in cols">{{ label(k) }}</th>
-                  <th v-if="cols.includes('status')">操作</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="r in rows" :key="r.id">
-                  <td v-for="k in cols">
-                    <span
-                      :class="{
-                        tag: ['status', 'warning'].includes(k),
-                        warn: display(r, k) === '库存偏低',
-                      }"
-                      >{{ display(r, k) }}</span
-                    >
-                  </td>
-                  <td v-if="cols.includes('status')">
-                    <div v-if="actions[r.status]" class="flex">
-                      <button @click="change(r, actions[r.status])">
-                        {{ actions[r.status][1] }}</button
-                      ><button
-                        v-if="r.status !== '生产中'"
-                        @click="change(r, ['cancel', '取消'])"
-                      >
-                        取消
-                      </button>
-                    </div>
-                    <template v-else>—</template>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-          <p v-if="!rows.length">暂无符合条件的数据</p>
-        </section>
       </article>
     </main>
     <div v-if="form" class="overlay">
-      <form class="card" :class="{ trade }" @submit.prevent="run(tab, form)">
+      <form class="card" :class="{ trade }" @submit.prevent="save">
         <h3>
-          {{ tab === "movements" ? "调整库存" : "新增记录 · " + page[0]
+          {{
+            editing
+              ? "修改分类 · " + editing.name
+              : tab === "movements"
+                ? "调整库存"
+                : "新增记录 · " + page[0]
           }}<i /><button
             type="button"
             @click="
@@ -476,12 +645,26 @@ onMounted(() => {
           </button>
         </h3>
         <label v-for="k in inputs"
-          >{{ label(k)
+          >{{
+            tab === "products" && k === "stock"
+              ? "期初库存"
+              : tab === "products" && k === "warehouse_id"
+                ? "期初仓库"
+                : label(k)
           }}{{
             tab === "movements" && k === "qty" ? "（正数入库，负数出库）" : ""
           }}
-          <select v-if="k.endsWith('_id')" v-model="form[k]" required>
-            <option v-for="x in options(k, tab)" :value="x.id">
+          <select
+            v-if="k.endsWith('_id')"
+            v-model="form[k]"
+            :required="k !== 'category_id'"
+          >
+            <option v-if="k === 'category_id'" :value="null">未分类</option>
+            <option
+              v-for="x in options(k, tab)"
+              :value="x.id"
+              :disabled="k === 'to_id' && form.from_id === x.id"
+            >
               {{ x.name }} {{ x.sku || "" }}
             </option>
           </select>
@@ -500,37 +683,97 @@ onMounted(() => {
             required
           />
         </label>
+        <p
+          class="warehouse-note"
+          v-if="tab === 'transfers' && db.warehouses.length < 2"
+        >
+          请先到仓库管理新增调入仓库。
+        </p>
+        <p
+          class="warehouse-note"
+          v-if="form.product_id && (form.from_id || form.warehouse_id)"
+        >
+          当前仓库存量　{{
+            stockAt(form.from_id || form.warehouse_id, form.product_id)
+          }}
+          {{ product(form.product_id)?.unit }}
+        </p>
         <template v-if="trade">
           <div class="flex detail-title">
             <strong>商品明细</strong><i />
-            <button type="button" :disabled="form.items.length >= 100" @click="form.items.push(newItem())">
+            <button
+              type="button"
+              :disabled="form.items.length >= 100"
+              @click="form.items.push(newItem())"
+            >
               <Plus /> 添加商品
             </button>
           </div>
-          <div class="order-line" v-for="(item, index) in form.items" :key="index">
-            <label>商品
+          <div
+            class="order-line"
+            v-for="(item, index) in form.items"
+            :key="index"
+          >
+            <label
+              >商品
               <select v-model="item.product_id" required>
                 <option disabled value="">请选择商品</option>
-                <option v-for="x in db.products" :key="x.id" :value="x.id"
-                  :disabled="form.items.some(other => other !== item && other.product_id === x.id)">
-                  {{ x.name }} · {{ x.sku }}
+                <option
+                  v-for="x in db.products"
+                  :key="x.id"
+                  :value="x.id"
+                  :disabled="
+                    form.items.some(
+                      (other) => other !== item && other.product_id === x.id,
+                    )
+                  "
+                >
+                  {{ x.name }} · {{ x.sku }} · 库存
+                  {{ stockAt(form.warehouse_id, x.id) }}
                 </option>
               </select>
             </label>
-            <label>数量
-              <input v-model="item.qty" type="number" min="1" max="1000000000" required />
+            <label
+              >数量
+              <input
+                v-model="item.qty"
+                type="number"
+                min="1"
+                max="1000000000"
+                required
+              />
             </label>
-            <label>单价 (元)
-              <input v-model="item.price" type="number" min="0" max="1000000000" step="0.01" placeholder="0.00" required />
+            <label
+              >单价 (元)
+              <input
+                v-model="item.price"
+                type="number"
+                min="0"
+                max="1000000000"
+                step="0.01"
+                placeholder="0.00"
+                required
+              />
             </label>
-            <div class="subtotal">小计 (元)<strong>{{ total([item]) }}</strong></div>
-            <button type="button" :aria-label="'移除第' + (index+1) + '行'" title="移除商品"
-              :disabled="form.items.length === 1" @click="form.items.splice(index, 1)">
+            <div class="subtotal">
+              小计 (元)<strong>{{ total([item]) }}</strong>
+            </div>
+            <button
+              type="button"
+              :aria-label="'移除第' + (index + 1) + '行'"
+              title="移除商品"
+              :disabled="form.items.length === 1"
+              @click="form.items.splice(index, 1)"
+            >
               <X />
             </button>
           </div>
           <div class="flex order-total">
-            共 {{ form.items.filter(x => x.product_id).length }} 种商品<i />订单合计
+            共
+            {{
+              form.items.filter((x) => x.product_id).length
+            }}
+            种商品<i />订单合计
             <strong>¥ {{ total(form.items) }}</strong>
           </div>
         </template>

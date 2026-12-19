@@ -32,6 +32,32 @@ def database(write=True):
 TRADES = ("sales", "purchases")
 
 
+def upgrade(db):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='stocks'").fetchone():
+        return
+    for table in ("warehouses", "categories"):
+        db.execute(f"CREATE TABLE {table}(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL COLLATE NOCASE)")
+    db.execute("INSERT INTO warehouses VALUES(1,'主仓')")
+    db.execute("ALTER TABLE products ADD COLUMN category_id INTEGER REFERENCES categories")
+    for table in (*ORDERS, "movements"):
+        db.execute(f"ALTER TABLE {table} ADD COLUMN warehouse_id INTEGER REFERENCES warehouses")
+        db.execute(f"UPDATE {table} SET warehouse_id=1")
+    db.execute("""CREATE TABLE stocks(warehouse_id INTEGER NOT NULL REFERENCES warehouses,
+                product_id INTEGER NOT NULL REFERENCES products, qty INTEGER NOT NULL CHECK(qty>=0),
+                PRIMARY KEY(warehouse_id, product_id))""")
+    db.execute("INSERT INTO stocks SELECT 1, id, stock FROM products")
+    db.execute("""CREATE TABLE transfers(id INTEGER PRIMARY KEY, no TEXT UNIQUE, created_at TEXT,
+                from_id INTEGER REFERENCES warehouses, to_id INTEGER REFERENCES warehouses,
+                product_id INTEGER REFERENCES products, qty INTEGER CHECK(qty>0), CHECK(from_id<>to_id))""")
+    db.execute("CREATE TABLE boms(id INTEGER PRIMARY KEY, product_id INTEGER REFERENCES products)")
+    db.execute("ALTER TABLE production ADD COLUMN bom_id INTEGER REFERENCES boms")
+    for table in ("boms", "production"):
+        db.execute(f"""CREATE TABLE {table}_items(id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES {table},
+                    material_id INTEGER REFERENCES products, qty INTEGER CHECK(qty>0),
+                    UNIQUE(parent_id, material_id))""")
+    db.execute("INSERT INTO production_items(parent_id,material_id,qty) SELECT id,material_id,material_qty FROM production")
+
+
 def initialize():
     DB.parent.mkdir(parents=True, exist_ok=True)
     with database() as db:
@@ -44,6 +70,7 @@ def initialize():
                 qty INTEGER NOT NULL CHECK(qty>0), price REAL NOT NULL CHECK(price>=0),
                 UNIQUE(order_id, product_id))""")
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='products'").fetchone():
+            upgrade(db)
             return
         db.execute("""CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE COLLATE NOCASE,
                     name TEXT, unit TEXT, stock INTEGER CHECK(stock>=0), min_stock INTEGER)""")
@@ -60,6 +87,7 @@ def initialize():
                 extra = f"partner_id INTEGER REFERENCES {partner},price REAL"
             db.execute(f"""CREATE TABLE {table}(id INTEGER PRIMARY KEY,no TEXT UNIQUE,status TEXT,created_at TEXT,
                         product_id INTEGER REFERENCES products,qty INTEGER,{extra})""")
+        upgrade(db)
         seed(db)
 
 
@@ -80,7 +108,7 @@ def invalid(request, exc):
 
 @app.exception_handler(sqlite3.IntegrityError)
 def conflict(request, exc):
-    return JSONResponse({"detail": "商品编码重复或关联记录不存在"}, status_code=409)
+    return JSONResponse({"detail": "名称或编码重复，或关联记录不存在"}, status_code=409)
 
 
 class Form(BaseModel):
@@ -96,7 +124,17 @@ class Login(BaseModel):
     password: str
 
 
+class Named(Form):
+    name: Required
+
+
+class Category(Form):
+    category_id: Positive | None
+
+
 class Product(Form):
+    category_id: Positive | None = None
+    warehouse_id: Positive = 1
     sku: Required
     name: Required
     unit: Required
@@ -126,23 +164,48 @@ class Line(Order):
     price: float = Field(ge=0, le=10**9, multiple_of=0.01)
 
 
+class Transfer(Order):
+    from_id: Positive
+    to_id: Positive
+
+
+class Material(Form):
+    material_id: Positive
+    qty: Positive
+
+
+class Bom(Form):
+    product_id: Positive
+    items: list[Material] = Field(min_length=1, max_length=100)
+
+
+class BomOrder(Form):
+    bom_id: Positive
+    qty: Positive
+    warehouse_id: Positive = 1
+
+
 class Trade(Form):
+    warehouse_id: Positive = 1
     partner_id: Positive
     items: list[Line] = Field(min_length=1, max_length=100)
 
 
 class Production(Order):
+    warehouse_id: Positive = 1
     material_id: Positive
     material_qty: Positive
 
 
 class Movement(Form):
+    warehouse_id: Positive = 1
     product_id: Positive
     qty: int = Field(ge=-10**9, le=10**9)
     reason: Required
 
 
-FORMS = dict(products=Product, customers=Partner, suppliers=Partner, employees=Employee,
+FORMS = dict(categories=Named, warehouses=Named, transfers=Transfer, boms=Bom,
+             products=Product, customers=Partner, suppliers=Partner, employees=Employee,
              sales=Trade, purchases=Trade, production=Production, movements=Movement)
 
 
@@ -190,27 +253,64 @@ def state(token=Depends(authorize)):
             for row in db.execute(f"SELECT order_id, product_id, qty, price FROM {table}_extras ORDER BY id"):
                 item = dict(row)
                 orders[item.pop("order_id")]["items"].append(item)
+        result["stocks"] = [dict(r) for r in db.execute("SELECT * FROM stocks ORDER BY warehouse_id,product_id")]
+        for table in ("production", "boms"):
+            by_id = {r["id"]: r for r in result[table]}
+            for r in by_id.values():
+                r["items"] = []
+            for row in db.execute(f"SELECT parent_id,material_id,qty FROM {table}_items ORDER BY id"):
+                by_id[row[0]]["items"].append(dict(material_id=row[1], qty=row[2]))
         return result
 
 
-def move(db, product_id, qty, reason):
+def move(db, product_id, qty, reason, warehouse_id=1):
     if not qty:
         raise HTTPException(422, "调整数量不能为零")
-    row = db.execute("""UPDATE products SET stock=stock+? WHERE id=? AND stock+?>=0
-                        RETURNING stock""", (qty, product_id, qty)).fetchone()
+    db.execute("INSERT OR IGNORE INTO stocks VALUES(?,?,0)", (warehouse_id, product_id))
+    row = db.execute("""UPDATE stocks SET qty=qty+? WHERE warehouse_id=? AND product_id=? AND qty+?>=0
+                        RETURNING qty""", (qty, warehouse_id, product_id, qty)).fetchone()
     if not row:
-        raise HTTPException(409, "库存不足或商品不存在")
-    return db.execute("INSERT INTO movements VALUES(NULL,?,?,?,?,?)",
-                      (product_id, qty, reason, row[0], now())).lastrowid
+        raise HTTPException(409, "所选仓库库存不足")
+    db.execute("UPDATE products SET stock=stock+? WHERE id=?", (qty, product_id))
+    return db.execute("INSERT INTO movements VALUES(NULL,?,?,?,?,?,?)",
+                      (product_id, qty, reason, row[0], now(), warehouse_id)).lastrowid
+
+
+def expand_bom(db, data):
+    order = BomOrder.model_validate(data)
+    bom = db.execute("SELECT product_id FROM boms WHERE id=?", (order.bom_id,)).fetchone()
+    if not bom:
+        raise HTTPException(404, "物料清单不存在")
+    items = [dict(material_id=r[0], qty=r[1]*order.qty) for r in db.execute(
+        "SELECT material_id,qty FROM boms_items WHERE parent_id=? ORDER BY id", (order.bom_id,))]
+    if any(item["qty"] > 10**9 for item in items):
+        raise HTTPException(422, "总耗料超出数量上限")
+    return dict(**order.model_dump(), product_id=bom[0], material_id=items[0]["material_id"],
+                material_qty=items[0]["qty"]), items
 
 
 def insert(db, table, data):
     if table not in FORMS:
         raise HTTPException(404, "未知模块")
     if table in TRADES and "items" not in data:
-        data = {"partner_id": data.get("partner_id"),
-                "items": [{k: v for k, v in data.items() if k != "partner_id"}]}
-    values = FORMS[table].model_validate(data).model_dump()
+        data = {"partner_id": data.get("partner_id"), "warehouse_id": data.get("warehouse_id", 1),
+                "items": [{k: v for k, v in data.items() if k not in ("partner_id", "warehouse_id")}]}
+    if table == "production" and "bom_id" in data:
+        values, items = expand_bom(db, data)
+    else:
+        values = FORMS[table].model_validate(data).model_dump()
+        if table == "production":
+            items = [dict(material_id=values["material_id"], qty=values["material_qty"])]
+    if table == "boms":
+        items = values.pop("items")
+        ids = {item["material_id"] for item in items}
+        if len(ids) != len(items) or values["product_id"] in ids:
+            raise HTTPException(422, "原料不可重复或与成品相同")
+    if table == "transfers":
+        if values["from_id"] == values["to_id"]:
+            raise HTTPException(422, "调出仓与调入仓不能相同")
+        number = db.execute("SELECT COALESCE(MAX(id),0)+1 FROM transfers").fetchone()[0]
+        values.update(no=f"TR{number:06d}", created_at=now())
     if table in TRADES:
         items = values.pop("items")
         if len({x["product_id"] for x in items}) != len(items):
@@ -225,6 +325,9 @@ def insert(db, table, data):
         number = db.execute(f"SELECT COALESCE(MAX(id),0)+1 FROM {table}").fetchone()[0]
         values.update(no=f"{prefix}{now()[:10].replace('-', '')}{number:04d}", status=status, created_at=now())
     if table == "products":
+        warehouse = values.pop("warehouse_id")
+        if not db.execute("SELECT 1 FROM warehouses WHERE id=?", (warehouse,)).fetchone():
+            raise HTTPException(422, "仓库不存在")
         opening = values["stock"]
         values["stock"] = 0
     columns = ",".join(values)
@@ -233,8 +336,14 @@ def insert(db, table, data):
     if table in TRADES:
         db.executemany(f"INSERT INTO {table}_extras(order_id, product_id, qty, price) VALUES(?,?,?,?)",
                        [(key, x["product_id"], x["qty"], x["price"]) for x in items[1:]])
+    if table in ("production", "boms"):
+        db.executemany(f"INSERT INTO {table}_items(parent_id,material_id,qty) VALUES(?,?,?)",
+                       [(key, x["material_id"], x["qty"]) for x in items])
+    if table == "transfers":
+        for field, sign, label in (("from_id", -1, "调拨出库"), ("to_id", 1, "调拨入库")):
+            move(db, values["product_id"], sign*values["qty"], f"{label} {values['no']}", values[field])
     if table == "products" and opening:
-        move(db, key, opening, "期初库存")
+        move(db, key, opening, "期初库存", warehouse)
     return key
 
 
@@ -263,13 +372,22 @@ def transition(db, table, key, action):
         if not rule:
             raise HTTPException(409, "当前单据状态不允许此操作")
         status, sign, label = rule
-        pid, qty = ("material_id", "material_qty") if action == "start" else ("product_id", "qty")
-        lines = [(order[pid], order[qty])]
+        lines = [(order["product_id"], order["qty"])]
+        if action == "start":
+            lines = db.execute("SELECT material_id,qty FROM production_items WHERE parent_id=? ORDER BY id", (key,))
         if table in TRADES:
             lines.extend(db.execute(f"SELECT product_id, qty FROM {table}_extras WHERE order_id=? ORDER BY id", (key,)))
         for product_id, quantity in lines:
-            move(db, product_id, sign * quantity, f"{label} {order['no']}")
+            move(db, product_id, sign * quantity, f"{label} {order['no']}", order["warehouse_id"])
     db.execute(f"UPDATE {table} SET status=? WHERE id=?", (status, key))
+
+
+@app.post("/api/products/{key}/categorize")
+def categorize(key: Positive, data: Category, token=Depends(authorize)):
+    with database() as db:
+        if not db.execute("UPDATE products SET category_id=? WHERE id=?", (data.category_id, key)).rowcount:
+            raise HTTPException(404, "商品不存在")
+    return {"id": key}
 
 
 @app.post("/api/{table}/{key}/{action}")
@@ -305,3 +423,10 @@ def seed(db):
     transition(db, "production", 1, "finish")
     transition(db, "production", 2, "start")
     transition(db, "sales", 1, "ship")
+    insert(db, "warehouses", dict(name="成品仓"))
+    for name in ("原材料", "包装耗材", "成品"):
+        insert(db, "categories", dict(name=name))
+    db.execute("UPDATE products SET category_id=CASE WHEN id<4 THEN 1 WHEN id=4 THEN 2 ELSE 3 END")
+    insert(db, "transfers", dict(from_id=1, to_id=2, product_id=5, qty=30))
+    insert(db, "boms", dict(product_id=5, items=[dict(material_id=1, qty=2), dict(material_id=3, qty=4)]))
+    insert(db, "production", dict(bom_id=1, qty=10))

@@ -13,6 +13,7 @@ function compose(...args) {
 
 async function capture() {
   let browser;
+  const staging = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "erp-shots-"));
   try {
     compose("up", "-d", "--wait");
     const host = compose("port", "web", "80");
@@ -31,7 +32,8 @@ async function capture() {
     for (const [label, name] of [
       ["工作台", "dashboard"], ["销售订单", "sales"],
       ["生产工单", "production"], ["商品库存", "inventory"],
-      ["库存流水", "movements"],
+      ["库存流水", "movements"], [/调拨/, "transfers"],
+      [/物料清单|BOM/i, "bom"], [/仓库管理|仓库档案/, "warehouses"],
     ]) {
       await page.locator("aside").getByRole("button", { name: label }).click();
       await page.locator("tbody tr").first().waitFor();
@@ -47,16 +49,29 @@ async function capture() {
           await row.locator("input").last().fill(price);
         }
         await form.locator(".order-total").filter({ hasText: /2,?100\.00/ }).waitFor();
-        await page.screenshot({ path: path.join(dest, "order.png"), animations: "disabled" });
+        await page.screenshot({ path: path.join(staging, "order.png"), animations: "disabled" });
         await form.getByRole("button", { name: "保存" }).click();
         await form.waitFor({ state: "hidden" });
         await page.locator("tbody tr").first().filter({ hasText: /2,?100\.00/ }).waitFor();
       }
       await page.evaluate(() => document.fonts.ready);
-      await page.screenshot({ path: path.join(dest, name + ".png"), animations: "disabled", fullPage: true });
+      await page.screenshot({ path: path.join(staging, name + ".png"), animations: "disabled", fullPage: true });
+      if (name === "production") {
+        await page.getByRole("button", { name: "新增生产工单" }).click();
+        const form = page.locator("form.production");
+        await form.locator('input[type="number"]').first().fill("90");
+        await form.getByText(/360/).first().waitFor();
+        await page.screenshot({ path: path.join(staging, "demand.png"), animations: "disabled" });
+        await form.getByRole("button", { name: "关闭" }).click();
+      }
       console.log(label, name);
     }
+    await require("./check_workflow.cjs")(page);
+    for (const file of fs.readdirSync(staging)) {
+      fs.copyFileSync(path.join(staging, file), path.join(dest, file));
+    }
   } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
     await browser?.close();
     compose("down");
   }
