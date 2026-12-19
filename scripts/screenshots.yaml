@@ -1,0 +1,18 @@
+# Disposable demo stack. Never mount the developer's database here.
+services:
+  api:
+    image: yuncangerp-api:latest
+    environment:
+      DB_PATH: /tmp/demo.db
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/health',timeout=3)"]
+      interval: 2s
+      timeout: 4s
+      retries: 12
+  web:
+    image: yuncangerp-web:latest
+    ports:
+      - "127.0.0.1::80"
+    depends_on:
+      api:
+        condition: service_healthy
