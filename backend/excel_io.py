@@ -1,3 +1,4 @@
+import access
 """Excel interchange for local ERP users."""
 from io import BytesIO
 import sqlite3
@@ -94,11 +95,15 @@ def parse(content):
 def register(app, authorize, state, database, insert):
     @app.get("/api/excel/{kind}")
     def download(kind: str, token=Depends(authorize)):
-        return export(state(token),kind)
+        result = state(token)
+        access.require(result["me"],"manager")
+        return export(result,kind)
 
-    def process(content, preview):
+    def process(content, preview, token):
         rows = parse(content)
         with database() as db:
+            user = access.current(db,token)
+            access.require(user,"manager")
             lookup = lambda t: {r["name"]:r["id"] for r in db.execute(f"SELECT id,name FROM {t}")}
             categories, warehouses = lookup("categories"), lookup("warehouses")
             for n, row in rows:
@@ -118,13 +123,17 @@ def register(app, authorize, state, database, insert):
                     raise HTTPException(422,f"第 {n} 行商品信息无效") from exc
             if preview:
                 db.rollback()
+            else:
+                access.log(db,user,"导入商品",str(len(rows)))
         return {"count":len(rows),"sample":[row for _,row in rows[:5]]}
 
     @app.post("/api/excel/import")
     async def upload(request: Request, preview: bool=True, token=Depends(authorize)):
+        with database(False) as db:
+            access.require(access.current(db,token),"manager")
         buf = bytearray()
         async for chunk in request.stream():
             buf.extend(chunk)
             if len(buf) > 2_097_152:
                 raise HTTPException(413,"文件请控制在 2 MB 以内")
-        return await run_in_threadpool(process,bytes(buf),preview)
+        return await run_in_threadpool(process,bytes(buf),preview,token)

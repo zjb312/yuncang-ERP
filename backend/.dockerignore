@@ -2,3 +2,6 @@
 !main.py
 !requirements.txt
 !excel_io.py
+!barcode.py
+!access.py
+!workforce.py

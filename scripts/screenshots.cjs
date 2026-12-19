@@ -30,8 +30,23 @@ async function capture() {
     await page.getByText("运营概览", { exact: true }).waitFor();
     const headers = {Authorization: "Bearer " + await page.evaluate(() => sessionStorage.token)};
     const state = await (await page.request.get("http://" + host + "/api/state", {headers})).json();
+    const month = new Date(Date.now()+28800000).toISOString().slice(0,7);
+    const password = require("node:crypto").randomUUID();
     const stock = state.stocks.find(x => x.warehouse_id === 1 && x.product_id === 4).qty;
     for (const [endpoint, data] of [
+      ["users", {username:"warehouse", role:"operator",password}],
+      ["users", {username:"supervisor", role:"manager",password}],
+      ["users", {username:"personnel", role:"hr",password}],
+      ["users", {username:"finance", role:"finance",password}],
+      ["salaries", {employee_id:1,base:800000,rate:5000}],
+      ["attendance", {employee_id:1,month,scheduled:22,worked:21,leave:1,overtime:6}],
+      ["payroll", {employee_id:1,month,bonus:20000,deduction:10000}],
+      ["salaries", {employee_id:2,base:960000,rate:6500}],
+      ["attendance", {employee_id:2,month,scheduled:22,worked:22,leave:0,overtime:2}],
+      ["payroll", {employee_id:2,month,bonus:30000,deduction:10000}],
+      ["payactions", {id:2,action:"confirm"}],
+      ["barcodes",{product_id:5,code:"6931812345608"}],
+      ["scans",{warehouse_id:1,direction:"in",reference:"demo-scan",reason:"样品归还",items:[{code:"YC-0006",product_id:6,qty:2}]}],
       ["counts", {warehouse_id: 1, product_id: 4, expected: stock, actual: stock-1, reason: "包装箱破损"}],
       ["returns", {kind:"sales", order_id:1, product_id:5, qty:2, reason:"客户退回未拆封商品"}],
       ["returns", {kind:"purchases", order_id:1, product_id:1, qty:3, reason:"板材规格不符"}],
@@ -49,6 +64,8 @@ async function capture() {
       ["库存流水", "movements"], [/调拨/, "transfers"],
       [/物料清单|BOM/i, "bom"], [/仓库管理|仓库档案/, "warehouses"],
       ["库存盘点","counts"], ["销售退货","returns"], ["采购退货","purchase-returns"],
+      ["经营分析","reports"], ["审批中心","approvals"], ["扫码出入库","scan"],
+      ["考勤管理","attendance"], ["薪资管理","payroll"], ["账号权限","users"], ["操作审计","audit"],
       ["财务管理","finance"], ["Excel 导入导出","excel"],
     ]) {
       await page.locator("aside").getByRole("button", { name: label }).click();
@@ -76,6 +93,14 @@ async function capture() {
         await form.waitFor({ state: "hidden" });
         await page.locator("tbody tr").first().filter({ hasText: /2,?100\.00/ }).waitFor();
       }
+      if (name === "scan") {
+        for (const code of ["YC-0006","6931812345608","6931812345608"]) {
+          const input = page.getByPlaceholder(/扫描条码或输入/);
+          await input.fill(code);
+          await input.press("Enter");
+        }
+        await page.locator("tbody input").nth(1).waitFor();
+      }
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: path.join(staging, name + ".png"), animations: "disabled", fullPage: true });
       if (name === "sales") {
@@ -95,6 +120,7 @@ async function capture() {
       }
       console.log(label, name);
     }
+    await require("./check_roles.cjs")(browser, host, password);
     await require("./check_workflow.cjs")(page);
     for (const file of fs.readdirSync(staging)) {
       fs.copyFileSync(path.join(staging, file), path.join(dest, file));

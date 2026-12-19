@@ -38,7 +38,7 @@ const payLabel = (type, value) =>
     : value > 0
       ? "付款"
       : "收到退款";
-const orders = (type) => props.db[type].filter((o) => o.due_cents != null);
+const orders = (type) => props.db[type].filter((o) => ["已发货", "已入库"].includes(o.status));
 const totals = computed(() =>
   ["sales", "purchases"].flatMap((type) =>
     [1, -1].map((sign) =>

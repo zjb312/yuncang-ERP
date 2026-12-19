@@ -1,4 +1,13 @@
 <script setup>
+import Management from "./Management.vue";
+import Reports from "./Reports.vue";
+import ScanPanel from "./ScanPanel.vue";
+import Workforce from "./Workforce.vue";
+import { ChartColumn, ScanBarcode, ShieldCheck, History, UserCog, CalendarCheck, Coins } from "lucide-vue-next";
+const panels = {
+  approvals: Management, users: Management, audit: Management, scan: ScanPanel,
+  reports: Reports, attendance: Workforce, payroll: Workforce,
+};
 import ExcelPanel from "./ExcelPanel.vue";
 import Operations from "./Operations.vue";
 import { printDocument } from "./print.js";
@@ -37,16 +46,18 @@ import {
 } from "lucide-vue-next";
 const pages = {
   home: ["工作台", LayoutDashboard],
+  reports: ["经营分析", ChartColumn],
+  approvals: ["审批中心", ShieldCheck],
   sales: [
     "销售订单",
     ShoppingCart,
-    "no partner_id warehouse_id product_id qty price amount status created_at",
+    "no partner_id warehouse_id product_id qty price amount approval status created_at",
     "业务管理",
   ],
   purchases: [
     "采购订单",
     PackageOpen,
-    "no partner_id warehouse_id product_id qty price amount status created_at",
+    "no partner_id warehouse_id product_id qty price amount approval status created_at",
   ],
   saleReturns: ["销售退货", Undo2],
   purchaseReturns: ["采购退货", Redo2],
@@ -63,6 +74,7 @@ const pages = {
     "sku name category_id unit stock min_stock warning",
     "仓储管理",
   ],
+  scan: ["扫码出入库", ScanBarcode],
   counts: ["库存盘点", ClipboardCheck],
   transfers: [
     "仓库调拨",
@@ -79,9 +91,26 @@ const pages = {
   customers: ["客户管理", Contact, "name contact phone", "企业资料"],
   suppliers: ["供应商管理", Truck, "name contact phone"],
   employees: ["人事管理", Users, "name department position phone"],
+  attendance: ["考勤管理", CalendarCheck],
+  payroll: ["薪资管理", Coins],
+  users: ["账号权限", UserCog, null, "系统管理"],
+  audit: ["操作审计", History],
   excel: ["Excel 导入导出", FileSpreadsheet],
 };
+const menus = computed(() => {
+  const role = db.value.me.role;
+  const hr = ["employees", "attendance", "payroll"];
+  const allow = k => {
+    if (role === "admin" || k === "home") return true;
+    if (role === "hr") return hr.includes(k);
+    if (role === "finance") return ["finance","reports"].includes(k);
+    if (hr.includes(k) || k === "users") return false;
+    return role === "manager" || (role === "operator" && !["reports","finance","approvals","audit","excel"].includes(k));
+  };
+  return Object.fromEntries(Object.entries(pages).filter(([k])=>allow(k)));
+});
 const fields = {
+  approval: "审批",
   no: "单据编号",
   warehouse_id: "仓库",
   category_id: "商品分类",
@@ -202,6 +231,7 @@ const inputs = computed(() =>
             (k) =>
               ![
                 "no",
+                "approval",
                 "status",
                 "created_at",
                 "amount",
@@ -229,6 +259,9 @@ const options = (k, t) =>
 const numeric = (k) =>
   ["qty", "price", "stock", "min_stock", "material_qty"].includes(k);
 function display(r, k, t = tab.value) {
+  if (k === "approval" && r.status === "已取消" && r.approval === "待审批") return "—";
+  if (k === "status" && r.approval && r.approval !== "已批准" && r.status !== "已取消") return "未执行";
+  if (k === "approval" && r.review_note) return r.approval + "\n" + r.review_note;
   if (k === "local_stock") return stockAt(warehouse.value, r.id);
   if (k === "category_id" && !r[k]) return "未分类";
   if (r.items) {
@@ -285,13 +318,13 @@ const low = computed(() =>
 const stats = computed(() => [
   [
     "待发货订单",
-    db.value.sales.filter((x) => x.status === "待发货").length,
+    db.value.sales.filter((x) => x.status === "待发货" && x.approval === "已批准").length,
     "sales",
     ShoppingCart,
   ],
   [
     "待入库采购",
-    db.value.purchases.filter((x) => x.status === "待入库").length,
+    db.value.purchases.filter((x) => x.status === "待入库" && x.approval === "已批准").length,
     "purchases",
     PackageOpen,
   ],
@@ -367,6 +400,7 @@ async function run(path, data) {
       }
     }
     db.value = await api("state");
+    if (!menus.value[tab.value]) go("home");
     return true;
   } catch (e) {
     error.value = e.message;
@@ -408,24 +442,25 @@ onMounted(() => {
   <template v-else>
     <aside :class="{ open: mobile }">
       <h2><Layers /> 云仓 ERP <X class="mobile" @click="mobile = false" /></h2>
-      <template v-for="(v, k) in pages" :key="k">
+      <template v-for="(v, k) in menus" :key="k">
         <small v-if="v[3]">{{ v[3] }}</small>
         <button @click="go(k)" :class="{ active: tab === k }">
           <component :is="v[1]" />{{ v[0] }}
         </button>
       </template>
-      <footer>云仓管理系统　v1.3</footer>
+      <footer>云仓管理系统</footer>
     </aside>
     <main>
       <header>
         <Menu class="mobile" @click="mobile = true" />云仓 ERP <ChevronRight />
         <strong>{{ page[0] }}</strong><i /><button title="刷新" @click="run()">
           <RefreshCw /></button
-        ><b class="avatar">A</b> admin
+        ><b class="avatar">{{ db.me.username[0].toUpperCase() }}</b> {{ db.me.username }}
         <button title="退出登录" @click="run('logout', {})"><LogOut /></button>
       </header>
       <article>
-        <ExcelPanel v-if="tab === 'excel'" :db="db" :run="run" />
+        <component v-if="panels[tab]" :is="panels[tab]" :key="tab" :tab="tab" :db="db" :run="run" :busy="busy" :error="error" />
+        <ExcelPanel v-else-if="tab === 'excel'" :db="db" :run="run" />
         <Operations
           v-else-if="
             ['saleReturns', 'purchaseReturns', 'counts', 'finance'].includes(
@@ -467,7 +502,13 @@ onMounted(() => {
             </button>
           </div>
           <p class="error" v-if="error && !form">{{ error }}</p>
-          <template v-if="tab === 'home'">
+          <section v-if="tab === 'home' && ['hr','finance'].includes(db.me.role)" class="card">
+            <h3>常用功能</h3>
+            <template v-for="(value,key) in menus">
+              <button v-if="key !== 'home'" @click="go(key)"><component :is="value[1]"/>{{value[0]}}<ArrowRight/></button>
+            </template>
+          </section>
+          <template v-else-if="tab === 'home'">
             <div class="stats">
               <button
                 class="card"
@@ -553,7 +594,8 @@ onMounted(() => {
                         ]"
                       >
                         <span :class="{ tag: k === 'status' }">{{
-                          display(r, k, "sales")
+                          k === "status" && r.status !== "已取消" && r.approval !== "已批准"
+                            ? r.approval : display(r, k, "sales")
                         }}</span>
                       </td>
                     </tr>
@@ -619,8 +661,8 @@ onMounted(() => {
                     <td v-for="k in cols">
                       <span
                         :class="{
-                          tag: ['status', 'warning'].includes(k),
-                          warn: display(r, k) === '库存偏低',
+                          tag: ['status', 'warning', 'approval'].includes(k),
+                          warn: ['库存偏低','待审批','已驳回'].includes(display(r, k)),
                         }"
                         >{{ display(r, k) }}</span
                       >
@@ -639,8 +681,10 @@ onMounted(() => {
                     <td v-if="trade || tab === 'transfers'">
                       <div class="flex">
                         <div v-if="actions[r.status]" class="flex">
-                          <button @click="change(r, actions[r.status])">
-                            {{ actions[r.status][1] }}</button><button
+                          <button v-if="r.approval === '已批准'" @click="change(r, actions[r.status])">
+                            {{ actions[r.status][1] }}</button>
+                          <button v-else-if="menus.approvals && r.approval === '待审批'" @click="go('approvals')">去审批</button>
+                          <button
                             v-if="r.status !== '生产中'"
                             @click="change(r, ['cancel', '取消'])"
                           >
@@ -815,3 +859,11 @@ onMounted(() => {
     </div>
   </template>
 </template>
+
+<style scoped>
+aside {scrollbar-width:thin;scrollbar-color:#365274 #11213b}
+aside button {padding:8px 14px;margin-bottom:2px}
+aside h2 {padding-bottom:16px}
+aside small {margin-top:13px}
+td span {max-width:240px; overflow-wrap:anywhere}
+</style>

@@ -1,7 +1,6 @@
 import os
-import secrets
+import access, barcode, workforce
 import sqlite3
-import time
 from contextlib import asynccontextmanager, contextmanager, closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -70,6 +69,12 @@ def upgrade(db):
     db.execute("INSERT INTO production_items(parent_id,material_id,qty) SELECT id,material_id,material_qty FROM production")
 
 
+def init_extensions(db):
+    access.init(db)
+    barcode.init(db)
+    workforce.init(db)
+
+
 def initialize():
     DB.parent.mkdir(parents=True, exist_ok=True)
     with database() as db:
@@ -83,6 +88,7 @@ def initialize():
                 UNIQUE(order_id, product_id))""")
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='products'").fetchone():
             upgrade(db)
+            init_extensions(db)
             return
         db.execute("""CREATE TABLE products(id INTEGER PRIMARY KEY, sku TEXT UNIQUE COLLATE NOCASE,
                     name TEXT, unit TEXT, stock INTEGER CHECK(stock>=0), min_stock INTEGER)""")
@@ -101,6 +107,7 @@ def initialize():
                         product_id INTEGER REFERENCES products,qty INTEGER,{extra})""")
         upgrade(db)
         seed(db)
+        init_extensions(db)
 
 
 @asynccontextmanager
@@ -251,28 +258,24 @@ def health():
 
 @app.post("/api/login")
 def login(form: Login):
-    if form.username != "admin" or form.password != os.getenv("ERP_PASSWORD", "admin"):
-        raise HTTPException(401, "账号或密码错误")
-    token = secrets.token_urlsafe(32)
     with database() as db:
-        db.execute("DELETE FROM sessions WHERE expires<=?", (time.time(),))
-        db.execute("INSERT INTO sessions VALUES (?,?)", (token, time.time()+43200))
-    return {"token": token}
+        token = access.login(db,form)
+    if not token:
+        raise HTTPException(401,"账号或密码错误")
+    return {"token":token}
 
 
 def authorize(authorization: str = Header("")):
-    token = authorization.removeprefix("Bearer ")
+    token = authorization.removeprefix("Bearer ") if authorization.startswith("Bearer ") else ""
     with database(False) as db:
-        if not authorization.startswith("Bearer ") or not db.execute(
-            "SELECT 1 FROM sessions WHERE token=? AND expires>?", (token, time.time())
-        ).fetchone():
-            raise HTTPException(401, "请重新登录")
+        access.current(db,token)
     return token
 
 
 @app.post("/api/logout")
 def logout(token=Depends(authorize)):
     with database() as db:
+        access.log(db,access.current(db,token),"退出登录")
         db.execute("DELETE FROM sessions WHERE token=?", (token,))
     return {"ok": True}
 
@@ -319,6 +322,9 @@ def state(token=Depends(authorize)):
                 r["items"] = []
             for row in db.execute(f"SELECT parent_id,material_id,qty FROM {table}_items ORDER BY id"):
                 by_id[row[0]]["items"].append(dict(material_id=row[1], qty=row[2]))
+        workforce.enrich(db,result)
+        barcode.enrich(db,result)
+        access.enrich(db,result,access.current(db,token))
         return result
 
 
@@ -446,7 +452,31 @@ def insert(db, table, data):
 @app.post("/api/{table}")
 def create(table: str, data: dict, token=Depends(authorize)):
     with database() as db:
-        return {"id": insert(db, table, data)}
+        user = access.current(db,token)
+        access.permission(user,table)
+        if table == "users":
+            key = access.account(db,data)
+        elif table == "settings":
+            enabled = data.get("approval_enabled")
+            if not isinstance(enabled,bool):
+                raise HTTPException(422,"请选择审批状态")
+            db.execute("UPDATE config SET approvals=? WHERE id=1",(enabled,))
+            key = 1
+        elif table in access.HR - {"employees"}:
+            key = workforce.submit(db,table,data)
+        elif table in ("barcodes","scans"):
+            key = barcode.submit(db,table,data,move)
+        else:
+            key = insert(db, table, data)
+            if table in TRADES:
+                approval = "待审批" if access.enabled(db) else "已批准"
+                db.execute(f"UPDATE {table} SET creator=?,approval=? WHERE id=?",(user["username"],approval,key))
+        detail = ("启用审批" if enabled else "关闭审批") if table=="settings" else f"{table} #{key}"
+        operation = {"settings":"设置","barcodes":"绑定条码","salaries":"设置薪资","attendance":"登记考勤"}.get(table,"新增")
+        if table == "payactions":
+            operation = {"confirm":"确认工资","withdraw":"撤回工资","pay":"登记发放"}[data["action"]]
+        access.log(db,user,operation,detail)
+        return {"id":key}
 
 
 def transition(db, table, key, action):
@@ -481,15 +511,32 @@ def transition(db, table, key, action):
 @app.post("/api/products/{key}/categorize")
 def categorize(key: Positive, data: Category, token=Depends(authorize)):
     with database() as db:
+        user = access.current(db,token)
+        access.permission(user,"products")
+        access.log(db,user,"变更分类",f"products #{key}")
         if not db.execute("UPDATE products SET category_id=? WHERE id=?", (data.category_id, key)).rowcount:
             raise HTTPException(404, "商品不存在")
     return {"id": key}
 
 
 @app.post("/api/{table}/{key}/{action}")
-def act(table: str, key: Positive, action: str, token=Depends(authorize)):
+def act(table: str, key: Positive, action: str, data: dict | None = None, token=Depends(authorize)):
     with database() as db:
-        transition(db, table, key, action)
+        user = access.current(db,token)
+        if table=="users" and action=="update":
+            access.require(user)
+            access.account(db,data or {},key)
+        elif action in ("approve","reject"):
+            access.review(db,user,table,key,action,data or {})
+        else:
+            access.permission(user,table)
+            if table in TRADES and action in ("ship","receive"):
+                row = db.execute(f"SELECT approval FROM {table} WHERE id=?",(key,)).fetchone()
+                if row and row[0] != "已批准":
+                    raise HTTPException(409,"订单尚未批准")
+            transition(db, table, key, action)
+        labels = dict(approve="批准",reject="驳回",update="更新用户",cancel="取消",ship="发货",receive="入库",start="开工",finish="完工")
+        access.log(db,user,labels.get(action,action),f"{table} #{key}")
     return {"id": key}
 
 

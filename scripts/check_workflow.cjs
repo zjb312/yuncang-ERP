@@ -26,6 +26,8 @@ module.exports = async function checkWorkflow(page) {
   const po = await create("purchases", {
     warehouse_id: 1, partner_id: 1, items: [trade(a, 20), trade(b, 10)],
   });
+  await api("purchases/" + po + "/receive", {}, 409);
+  await api("purchases/" + po + "/approve", {note:"已复核"});
   await api("purchases/" + po + "/receive", {});
   const transfer = (pid, qty) => create("transfers", {
     product_id: pid, qty, from_id: 1, to_id: warehouse,
@@ -45,6 +47,7 @@ module.exports = async function checkWorkflow(page) {
   const so = await create("sales", {
     warehouse_id: warehouse, partner_id: 1, items: [trade(finished, 2)],
   });
+  await api("sales/" + so + "/approve", {});
   await api("sales/" + so + "/ship", {});
   const state = await api("state");
   for (const [pid, expected, local] of [[a, 14, 0], [b, 7, 0], [finished, 1, 1]]) {

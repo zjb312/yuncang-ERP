@@ -17,6 +17,8 @@ class ERPTests(unittest.TestCase):
         token = self.client.post("/api/login", json={"username":"admin","password":"admin"}).json()["token"]
         self.client.headers["Authorization"] = f"Bearer {token}"
 
+        self.client.post("/api/settings",json={"approval_enabled":False}).raise_for_status()
+
     def post(self, path, data=None, code=200):
         res = self.client.post("/api/"+path, json=data)
         self.assertEqual(res.status_code, code, res.text)
