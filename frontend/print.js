@@ -13,6 +13,7 @@ function sheet(tab, row, db) {
   const refund = row.cents < 0;
   const direction = sale ? "销售" : "采购";
   const titles = {
+    fulfillment: sale ? "销售出库单" : "采购入库单",
     sales: "销售订单", purchases: "采购订单", production: "生产工单",
     transfers: "仓库调拨单", counts: "库存盘点单", returns: direction + "退货单",
     payments: direction + (refund ? "退款单" : sale ? "收款单" : "付款单"),
@@ -36,7 +37,11 @@ function sheet(tab, row, db) {
   };
   let rows = [[...item(row.product_id), row.qty]];
   let total = row.cents == null ? null : Math.abs(row.cents);
-  if (tab === "production") {
+  if (tab === "fulfillment") {
+    add("经办人",row.username);
+    labels[3] = sale ? "本次出库" : "本次入库";
+    rows = row.items.map(x=>[...item(x.product_id),x.qty]);
+  } else if (tab === "production") {
     const p = product(row.product_id);
     add("生产成品", p.name);
     add("计划产量", row.qty + " " + p.unit);
@@ -49,12 +54,13 @@ function sheet(tab, row, db) {
     labels = ["关联单据", "资金方向", "金额（元）"];
     rows = [[order.no, sale !== refund ? "收入" : "支出", money(total)]];
   } else if (tab === "sales" || tab === "purchases") {
-    labels.push("单价（元）", "小计（元）");
+    add("审批状态",row.approval);
+    labels.push("单价（元）", "小计（元）", sale ? "已发" : "已收", "已退");
     total = 0;
     rows = row.items.map(x => {
       const price = Math.round(x.price * 100);
       total += price * x.qty;
-      return [...item(x.product_id), x.qty, money(price), money(price * x.qty)];
+      return [...item(x.product_id), x.qty, money(price), money(price * x.qty), x.fulfilled_qty,x.returned_qty];
     });
   }
   const cells = (type, values) => h("tr", values.map(x => h(type, String(x ?? "—"))));

@@ -1,3 +1,4 @@
+import json
 import os
 import access, barcode, workforce
 import sqlite3
@@ -73,6 +74,11 @@ def init_extensions(db):
     access.init(db)
     barcode.init(db)
     workforce.init(db)
+    db.execute("""CREATE TABLE IF NOT EXISTS fulfillments(
+        id INTEGER PRIMARY KEY, kind TEXT NOT NULL, order_id INTEGER NOT NULL,
+        reference TEXT UNIQUE, created_at TEXT NOT NULL, username TEXT NOT NULL,
+        note TEXT NOT NULL, items TEXT NOT NULL)""")
+    db.execute("CREATE INDEX IF NOT EXISTS batch_order ON fulfillments(kind,order_id)")
 
 
 def initialize():
@@ -106,8 +112,8 @@ def initialize():
             db.execute(f"""CREATE TABLE {table}(id INTEGER PRIMARY KEY,no TEXT UNIQUE,status TEXT,created_at TEXT,
                         product_id INTEGER REFERENCES products,qty INTEGER,{extra})""")
         upgrade(db)
-        seed(db)
         init_extensions(db)
+        seed(db)
 
 
 @asynccontextmanager
@@ -177,6 +183,12 @@ class Employee(Form):
 class Order(Form):
     product_id: Positive
     qty: Positive
+
+
+class Delivery(Form):
+    items: list[Order] = Field(min_length=1, max_length=100)
+    reference: str = Field(pattern=r"^[a-zA-Z0-9-]{8,64}$")
+    note: str = Field(default="", max_length=300)
 
 
 class Line(Order):
@@ -293,17 +305,32 @@ def enrich_orders(db, kind, rows, key=None):
         item = dict(row)
         orders[item.pop("order_id")]["items"].append(item)
     where += " AND kind=?" if key else " WHERE kind=?"
+    fulfilled = {}
+    for order in rows:
+        order["fulfillments"] = []
+    for r in db.execute(f"SELECT id,order_id,created_at,username,note,items FROM fulfillments{where} ORDER BY id", (*args,kind)):
+        batch = dict(r)
+        oid = batch.pop("order_id")
+        batch["no"] = f"FL{r['id']:06d}"
+        batch["items"] = json.loads(batch["items"])
+        orders[oid]["fulfillments"].append(batch)
+        for item in batch["items"]:
+            pair = oid, item["product_id"]
+            fulfilled[pair] = fulfilled.get(pair,0) + item["qty"]
     returned = {(r[0], r[1]): r[2] for r in db.execute(
         f"SELECT order_id,product_id,SUM(qty) FROM returns{where} GROUP BY order_id,product_id", (*args, kind))}
     paid = dict(db.execute(f"SELECT order_id,SUM(cents) FROM payments{where} GROUP BY order_id", (*args, kind)))
     for order in rows:
-        if order["status"] not in ("已发货", "已入库"):
-            continue
+        # Older completed orders have no batch history. Do not replay stock changes.
+        legacy = not order["fulfillments"] and order["status"] in ("已发货", "已入库")
         total = credit = 0
         for line in order["items"]:
             line["returned_qty"] = returned.get((order["id"], line["product_id"]), 0)
-            total += line_cents(line)
+            line["fulfilled_qty"] = line["qty"] if legacy else fulfilled.get((order["id"],line["product_id"]),0)
+            total += line_cents(dict(line,qty=line["fulfilled_qty"]))
             credit += line_cents(dict(line, qty=line["returned_qty"]))
+        if not legacy and not order["fulfillments"]:
+            continue
         settled = paid.get(order["id"], 0)
         order.update(total_cents=total, returned_cents=credit, paid_cents=settled,
                      due_cents=total-credit-settled)
@@ -369,7 +396,7 @@ def post_document(db, table, values):
         return
     kind, key = values["kind"], values["order_id"]
     row = db.execute(f"SELECT * FROM {kind} WHERE id=?", (key,)).fetchone()
-    if not row or row["status"] not in ("已发货", "已入库"):
+    if not row or row["status"] not in ("已发货", "已入库", "部分发货", "部分入库"):
         raise HTTPException(409, "仅已发货或已入库的单据可以退货或结算")
     order = dict(row)
     enrich_orders(db, kind, [order], key)
@@ -380,7 +407,7 @@ def post_document(db, table, values):
         return
     pid, qty = values["product_id"], values["qty"]
     line = next((item for item in order["items"] if item["product_id"] == pid), None)
-    if not line or qty > line["qty"] - line["returned_qty"]:
+    if not line or qty > line["fulfilled_qty"] - line["returned_qty"]:
         raise HTTPException(409, "商品不属于原单或超过可退数量")
     values.update(warehouse_id=order["warehouse_id"], cents=line_cents(dict(line, qty=qty)))
     label = "销售退货" if kind == "sales" else "采购退货"
@@ -479,18 +506,51 @@ def create(table: str, data: dict, token=Depends(authorize)):
         return {"id":key}
 
 
-def transition(db, table, key, action):
+def deliver(db, table, order, data, username):
+    sale = table == "sales"
+    partial, completed = ("部分发货","已发货") if sale else ("部分入库","已入库")
+    if order["approval"] != "已批准" or order["status"] not in (ORDERS[table][1], partial):
+        raise HTTPException(409, "请核对订单审批与履约状态")
+    key = order["id"]
+    enrich_orders(db,table,[order],key)
+    left = {i["product_id"]:i["qty"]-i["fulfilled_qty"] for i in order["items"]}
+    note, reference = "", None
+    if data:
+        batch = Delivery.model_validate(data)
+        note, reference = batch.note, batch.reference
+        if db.execute("SELECT 1 FROM fulfillments WHERE reference=?", (reference,)).fetchone():
+            raise HTTPException(409,"该批次已登记，请刷新核对")
+        items = [i.model_dump() for i in batch.items]
+        if len({i["product_id"] for i in items}) != len(items):
+            raise HTTPException(422,"同一商品请合并数量")
+    else:
+        items = [dict(product_id=pid,qty=qty) for pid,qty in left.items() if qty]
+    for item in items:
+        pid, qty = item["product_id"], item["qty"]
+        if left.get(pid,0) < qty:
+            raise HTTPException(409,"商品不属于原单或超过剩余可履约数量")
+        left[pid] -= qty
+    batch_id = db.execute("""INSERT INTO fulfillments(kind,order_id,reference,created_at,username,note,items)
+        VALUES(?,?,?,?,?,?,?)""", (table,key,reference,now(),username,note,json.dumps(items))).lastrowid
+    label = "销售出库" if sale else "采购入库"
+    for item in items:
+        move(db,item["product_id"],-item["qty"] if sale else item["qty"],
+             f"{label} {order['no']} FL{batch_id:06d}",order["warehouse_id"])
+    db.execute(f"UPDATE {table} SET status=? WHERE id=?", (partial if any(left.values()) else completed,key))
+
+
+def transition(db, table, key, action, data=None, username="系统"):
     if table not in ORDERS:
         raise HTTPException(404, "未知模块")
     order = db.execute(f"SELECT * FROM {table} WHERE id=?", (key,)).fetchone()
     if not order:
         raise HTTPException(404, "单据不存在")
+    if (table,action) in (("sales","ship"),("purchases","receive")):
+        return deliver(db,table,dict(order),data,username)
     if action == "cancel" and order["status"] == ORDERS[table][1]:
         status = "已取消"
     else:
         rules = {
-            ("sales", "待发货", "ship"): ("已发货", -1, "销售出库"),
-            ("purchases", "待入库", "receive"): ("已入库", 1, "采购入库"),
             ("production", "待生产", "start"): ("生产中", -1, "生产领料"),
             ("production", "生产中", "finish"): ("已完工", 1, "完工入库"),
         }
@@ -501,8 +561,6 @@ def transition(db, table, key, action):
         lines = [(order["product_id"], order["qty"])]
         if action == "start":
             lines = db.execute("SELECT material_id,qty FROM production_items WHERE parent_id=? ORDER BY id", (key,))
-        if table in TRADES:
-            lines.extend(db.execute(f"SELECT product_id, qty FROM {table}_extras WHERE order_id=? ORDER BY id", (key,)))
         for product_id, quantity in lines:
             move(db, product_id, sign * quantity, f"{label} {order['no']}", order["warehouse_id"])
     db.execute(f"UPDATE {table} SET status=? WHERE id=?", (status, key))
@@ -534,7 +592,7 @@ def act(table: str, key: Positive, action: str, data: dict | None = None, token=
                 row = db.execute(f"SELECT approval FROM {table} WHERE id=?",(key,)).fetchone()
                 if row and row[0] != "已批准":
                     raise HTTPException(409,"订单尚未批准")
-            transition(db, table, key, action)
+            transition(db, table, key, action, data, user["username"])
         labels = dict(approve="批准",reject="驳回",update="更新用户",cancel="取消",ship="发货",receive="入库",start="开工",finish="完工")
         access.log(db,user,labels.get(action,action),f"{table} #{key}")
     return {"id": key}
@@ -577,3 +635,6 @@ def seed(db):
 
 from excel_io import register as register_excel
 register_excel(app, authorize, state, database, insert)
+
+from records import register as register_records
+register_records(app, authorize, database, Partner, Named)

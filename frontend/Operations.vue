@@ -38,7 +38,7 @@ const payLabel = (type, value) =>
     : value > 0
       ? "付款"
       : "收到退款";
-const orders = (type) => props.db[type].filter((o) => ["已发货", "已入库"].includes(o.status));
+const orders = (type) => props.db[type].filter((o) => ["已发货", "已入库", "部分发货", "部分入库"].includes(o.status));
 const totals = computed(() =>
   ["sales", "purchases"].flatMap((type) =>
     [1, -1].map((sign) =>
@@ -65,7 +65,7 @@ const headers = computed(() =>
         : [
             "单号",
             "往来单位",
-            "原金额（元）",
+            "履约金额（元）",
             "退货金额",
             "已结净额",
             "未结净额",
@@ -132,7 +132,7 @@ const rows = computed(() =>
 const stock = (wh, pid) =>
   props.db.stocks.find((x) => x.warehouse_id === wh && x.product_id === pid)
     ?.qty ?? 0;
-const available = (o) => o.items.filter((x) => x.qty > (x.returned_qty || 0));
+const available = (o) => o.items.filter((x) => x.fulfilled_qty > (x.returned_qty || 0));
 const eligible = computed(() =>
   orders(kind).filter((o) => available(o).length),
 );
@@ -141,7 +141,7 @@ const item = computed(() =>
   current.value?.items.find((x) => x.product_id === form.value?.product_id),
 );
 const maxQty = computed(() =>
-  item.value ? item.value.qty - (item.value.returned_qty || 0) : 0,
+  item.value ? item.value.fulfilled_qty - (item.value.returned_qty || 0) : 0,
 );
 function resetCount() {
   const f = form.value;
@@ -348,7 +348,7 @@ async function save() {
               <option disabled value="">请选择商品</option>
               <option v-for="x in available(current)" :value="x.product_id">
                 {{ name("products", x.product_id) }} · 可退
-                {{ x.qty - (x.returned_qty || 0) }}
+                {{ x.fulfilled_qty - (x.returned_qty || 0) }}
               </option>
             </select></label
           >

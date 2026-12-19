@@ -51,13 +51,20 @@ def export(data, kind):
     elif kind == "orders":
         for key, title, partner in [("sales","销售订单","customers"), ("purchases","采购订单","suppliers")]:
             partners = names(partner)
-            sheet(book,title,("单号","日期","往来方","仓库","状态","商品","数量","单价","已退数量"),
+            sheet(book,title,("单号","日期","往来方","仓库","状态","商品","订购数量","单价","已收发","待收发","已退数量","净履约金额"),
                   [(r["no"],r["created_at"],partners[r["partner_id"]],wh[r["warehouse_id"]],r["status"],
-                    product[i["product_id"]],i["qty"],i["price"],i.get("returned_qty",0)) for r in data[key] for i in r["items"]])
+                    product[i["product_id"]],i["qty"],i["price"],i["fulfilled_qty"],
+                    0 if r["status"]=="已取消" or r["approval"]=="已驳回" else i["qty"]-i["fulfilled_qty"],
+                    i["returned_qty"],round(i["price"]*100)*(i["fulfilled_qty"]-i["returned_qty"])/100)
+                   for r in data[key] for i in r["items"]])
+            sheet(book,title[:2]+"收发批次",("批次号","订单号","时间","仓库","经办人","商品","本次数量","备注"),
+                  [(b["no"],r["no"],b["created_at"],wh[r["warehouse_id"]],b["username"],
+                    product[i["product_id"]],i["qty"],b["note"])
+                   for r in data[key] for b in r["fulfillments"] for i in b["items"]])
     elif kind == "finance":
         for key, title, partner in [("sales","应收","customers"), ("purchases","应付","suppliers")]:
             partners = names(partner)
-            sheet(book,title,("单号","往来方","原单金额","退货金额","净收付","待结算（负数待退款）"),
+            sheet(book,title,("单号","往来方","已履约金额","退货金额","净收付","待结算（负数待退款）"),
                   [(r["no"],partners[r["partner_id"]],*[r[k]/100 for k in ("total_cents","returned_cents","paid_cents","due_cents")])
                    for r in data[key] if r.get("due_cents") is not None])
     else:

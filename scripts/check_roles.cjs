@@ -18,9 +18,9 @@ module.exports = async function checkRoles(browser, host, password) {
       await page.locator("input").last().fill(password);
       await page.locator("form button").click();
       const sidebar=page.locator("aside");
-      await sidebar.getByRole("button",{name:allowed}).click();
+      await require("./navigate.cjs")(page,allowed);
       await page.locator("h1").filter({hasText:allowed}).waitFor();
-      assert.equal(await sidebar.getByRole("button",{name:denied}).count(),0);
+      assert.equal(await sidebar.locator("[data-page]").filter({hasText:denied}).count(),0);
       if(username==="warehouse"){
         const input=page.getByPlaceholder(/扫描条码或输入/);
         assert.ok((await input.boundingBox()).width>180);

@@ -2,6 +2,21 @@
 
 云仓 ERP 将采购、生产、销售和多仓库存串联起来，支持订单审批、扫码收发、退货对账、经营分析和员工考勤薪资管理。前端使用 Vue 3 和 Vite，后端使用 FastAPI 和 SQLite。Docker Compose 分别启动 Nginx 和 API 服务，数据库持久化到宿主机。
 
+![云仓 ERP 运营工作台](docs/screenshots/dashboard.png)
+
+**[部署指南](#用-docker-compose-部署) · [账号与权限](#首次使用与权限) · [业务流程示例](#业务流程示例)**
+
+### 从订单到交付
+
+| 补货计划 | 销售订单录入 | 分批交付 |
+| --- | --- | --- |
+| [![库存缺口和调拨建议](docs/screenshots/planning.png)](docs/screenshots/planning.png) | [![录入商品明细](docs/screenshots/order.png)](docs/screenshots/order.png) | [![批次与剩余数量](docs/screenshots/fulfillment.png)](docs/screenshots/fulfillment.png) |
+
+- **查找业务**　按 `Ctrl + K` 或点击顶部搜索框，输入功能名称、商品编码、条码、订单号或往来单位名称。上下键选择，回车打开。左侧菜单按业务分组，点星标可将页面固定在常用功能中。手机端点击左上角展开导航。
+- **提前补货**　选择仓库，结合现存、已批准订单剩余量、待领料与待完工数量估算缺口。商品安全库存只在全仓分配一次。扣除待审采购和可调入余量后，可勾选商品生成采购单。调拨经确认立即入账，计划本身不锁定库存。
+- **分批收发**　审批通过后，逐行填写本次实际数量并记录运单号或备注。系统保留批次、时间和经办人，支持打印单批出入库单。部分收发后可继续处理剩余数量，不能取消已开始履约的整单。
+- **按实际结算**　例如销售单订购 100 件，单价 20 元，首批发出 30 件，则履约金额为 600 元。退回 2 件后，可结算金额为 560 元，仍有 70 件待发。Excel 订单报表包含履约与退货数量、净额和批次明细。
+
 ## 用 Docker Compose 部署
 
 准备 Git 和支持 `--wait` 的 Docker Compose v2 或更高版本。Windows 使用 Docker Desktop 的 Linux 容器模式。只用容器运行时，无需另装 Python 或 Node.js。
@@ -57,70 +72,17 @@ docker compose ps
 
 **月度薪资**　在人事管理录入员工，设置月基本工资和每小时加班费，再登记当月应出勤、实出勤、请假和加班。工资按基本工资乘以实出勤占比、加上加班费和奖金、减去手工扣减计算。请假不计入实出勤，税费等由操作者填写。待确认工资单可撤回重算，确认后锁定。发放只记录状态，不执行转账。
 
-## PC 端预览
+## 库存与对账
 
-工作台汇总待发货、待入库、生产进度和低库存商品。点击下方图片可查看原图。
-
-![工作台与库存预警](docs/screenshots/dashboard.png)
-
-| 销售订单 | 生产工单 |
-| --- | --- |
-| [![销售订单与发货状态](docs/screenshots/sales.png)](docs/screenshots/sales.png) | [![生产工单与领料进度](docs/screenshots/production.png)](docs/screenshots/production.png) |
-| **商品库存** | **库存流水** |
-| [![库存数量和安全库存](docs/screenshots/inventory.png)](docs/screenshots/inventory.png) | [![出入库原因与结存](docs/screenshots/movements.png)](docs/screenshots/movements.png) |
-
-### 经营分析与业务管理
-
-经营分析可按日期和仓库筛选，下载月度 CSV。销售与采购按已履约订单的下单日期归集并扣除截至当前的退货，收付款按登记日期统计。收付净额只反映客户和供应商往来，不代表利润。
-
-![经营分析和月度明细](docs/screenshots/reports.png)
-
-| 订单审批 | 扫码出入库 |
-| --- | --- |
-| [![审核销售和采购订单](docs/screenshots/approvals.png)](docs/screenshots/approvals.png) | [![扫描商品与条码标签](docs/screenshots/scan.png)](docs/screenshots/scan.png) |
-| **账号权限** | **操作审计** |
-| [![用户与角色](docs/screenshots/users.png)](docs/screenshots/users.png) | [![操作日志](docs/screenshots/audit.png)](docs/screenshots/audit.png) |
-| **考勤管理** | **薪资管理** |
-| [![月度出勤统计](docs/screenshots/attendance.png)](docs/screenshots/attendance.png) | [![工资确认与发放](docs/screenshots/payroll.png)](docs/screenshots/payroll.png) |
-
-### 盘点、退货与财务
-
-| 库存盘点 | 财务管理 |
-| --- | --- |
-| [![账面与实盘差异](docs/screenshots/counts.png)](docs/screenshots/counts.png) | [![应收应付与退款](docs/screenshots/finance.png)](docs/screenshots/finance.png) |
-| **销售退货** | **采购退货** |
-| [![客户退货](docs/screenshots/returns.png)](docs/screenshots/returns.png) | [![供应商退货](docs/screenshots/purchase-returns.png)](docs/screenshots/purchase-returns.png) |
-| **打印预览** | **Excel 导入导出** |
-| [![A4 单据](docs/screenshots/print.png)](docs/screenshots/print.png) | [![导入校验和报表](docs/screenshots/excel.png)](docs/screenshots/excel.png) |
-
-- 盘点时按仓库和商品输入实盘数量。保存即调整库存。账面数量已变化时需刷新重盘。
-- 从已发货销售单或已入库采购单选择商品，可分次退货。销售退货回原仓，采购退货从原仓扣减。
-- 财务管理按已履约单据登记收付款。退货超过未结金额时显示待退款。首次引入财务模块之前的历史收付款需按实际情况补录。系统仅登记流水，不发起银行转账。
-- 从单据列表打开打印预览，在浏览器中打印或另存 PDF。
-- 下载 Excel 模板后可批量新增商品和期初库存。每批最多 1,000 行、2 MB，须先校验再确认。支持导出库存、订单明细和财务对账表。
-
-### 多仓库与生产
-
-| 仓库管理 | 仓库调拨 |
-| --- | --- |
-| [![仓库列表](docs/screenshots/warehouses.png)](docs/screenshots/warehouses.png) | [![仓库调拨明细](docs/screenshots/transfers.png)](docs/screenshots/transfers.png) |
-
-物料清单（BOM）记录每件成品需要的原料数量。开工前可按工单数量查看用料需求和所选仓库的库存。
-
-| 物料清单 | 工单领料预览 |
-| --- | --- |
-| [![物料清单与单件耗用量](docs/screenshots/bom.png)](docs/screenshots/bom.png) | [![生产需求与缺料提醒](docs/screenshots/demand.png)](docs/screenshots/demand.png) |
-
-### 多商品订单
-
-销售和采购均可在同一张单据上添加多种商品。系统实时计算每行小计和整单合计。发货时若任一商品库存不足，整张单据保持待发货，所有商品库存不变。
-
-![新增销售订单与明细合计](docs/screenshots/order.png)
+- 工作台显示 7 天或 30 天的出入库流水笔数，库存预警可直接打开对应商品。
+- 盘点按仓库和商品登记实盘数，保存即入账。销售退货回原仓，采购退货从原仓扣减，累计退货不能超出已履约数量。
+- 经营分析按下单日期归集已履约金额并扣除退货。收付款按登记日期统计，净收付不代表利润。
+- Excel 可批量新增商品和期初库存，先校验再确认，每批最多 1,000 行、2 MB。档案维护可调整名称、分类、安全库存及往来单位联系方式，历史单据同步显示新名称。
 
 <details>
 <summary>如何更新截图</summary>
 
-在项目根目录用 Docker Compose 构建镜像后执行以下命令。脚本在独立容器里生成演示数据，用桌面浏览器按 1440 × 960 视口截图，完成后移除演示容器。Windows 使用 Edge，其他平台请先安装 Playwright Chromium。
+在项目根目录执行以下命令。脚本在独立容器里生成演示数据，用桌面浏览器截图并检查业务流程，完成后移除演示容器。Windows 使用 Edge，其他平台请先安装 Playwright Chromium。
 
 ```powershell
 docker compose -p yuncangerp build
@@ -132,7 +94,7 @@ node scripts/screenshots.cjs
 
 ## 从旧版本升级
 
-升级前停止服务并备份数据库。首次升级到多账号模式后需重新登录，历史订单默认已批准。从单仓版本首次升级时，原库存和历史单据归入默认仓库。已有分仓记录会保留。商品总库存按全部仓库汇总，流水结存按发生仓库记录。调拨提交后立即生效。
+升级前停止服务并备份数据库。首次升级到多账号模式后需重新登录，历史订单默认已批准。从单仓版本首次升级时，原库存和历史单据归入默认仓库。已有分仓记录会保留。旧版已完成的订单按全部履约处理，不补造收发批次或重复扣增库存。商品总库存按全部仓库汇总，流水结存按发生仓库记录。调拨提交后立即生效。
 
 ## 本机开发
 
@@ -153,7 +115,7 @@ backend/.venv/Scripts/python preview.py
 1. 创建商品分类和仓库，在商品库存录入原料和成品，建立供应商和客户资料。
 2. 在主仓新建采购单，经审批后确认入库。将原料调拨到生产仓，核对两个仓库一出一入，总库存保持不变。
 3. 例如，每件成品使用 2 份原料 A 和 1 份原料 B。按物料清单在生产仓开 3 件工单，领料时扣减 6 份 A 和 3 份 B。任一原料短缺时，整单不扣库存。完工后生产仓增加 3 件成品。
-4. 选择生产仓新建销售订单，审批后确认发货后查看库存流水与结存。缺货时系统拒绝扣减。未执行的订单可取消。
+4. 选择生产仓新建销售订单，审批并确认发货，查看库存流水与结存。缺货时系统拒绝扣减。未执行的订单可取消。
 5. 在人事管理登记员工、部门、岗位和联系方式。
 
-当前支持多用户、多仓，每张销售单或采购单可录入 1–100 种不同商品，生产工单可手工指定单种原料或按 BOM 使用多种原料。数量为整数，创建订单不会预占库存。审批为单级，财务模块不含总账核算。工作台的出入库图表合计不同计量单位的数量，仅供查看活动趋势。
+当前支持多用户、多仓，每张销售单或采购单可录入 1–100 种不同商品，生产工单可手工指定单种原料或按 BOM 使用多种原料。数量为整数，创建订单不会预占库存。审批为单级，财务模块不含总账核算。补货计划依据当前数据估算，未纳入供应商交期与在途时间。

@@ -1,10 +1,18 @@
 <script setup>
+import Workspace from "./Workspace.vue";
+import Dashboard from "./Dashboard.vue";
+import LoginPage from "./LoginPage.vue";
+import Planning from "./Planning.vue";
+import MasterData from "./MasterData.vue";
+import Fulfillment from "./Fulfillment.vue";
+import { PackageSearch, BookOpen, Printer, Ban } from "lucide-vue-next";
 import Management from "./Management.vue";
 import Reports from "./Reports.vue";
 import ScanPanel from "./ScanPanel.vue";
 import Workforce from "./Workforce.vue";
 import { ChartColumn, ScanBarcode, ShieldCheck, History, UserCog, CalendarCheck, Coins } from "lucide-vue-next";
 const panels = {
+  planning: Planning, records: MasterData,
   approvals: Management, users: Management, audit: Management, scan: ScanPanel,
   reports: Reports, attendance: Workforce, payroll: Workforce,
 };
@@ -74,6 +82,7 @@ const pages = {
     "sku name category_id unit stock min_stock warning",
     "仓储管理",
   ],
+  planning: ["补货计划", PackageSearch],
   scan: ["扫码出入库", ScanBarcode],
   counts: ["库存盘点", ClipboardCheck],
   transfers: [
@@ -89,6 +98,7 @@ const pages = {
   warehouses: ["仓库管理", Warehouse, "name"],
   categories: ["商品分类", Tags, "name"],
   customers: ["客户管理", Contact, "name contact phone", "企业资料"],
+  records: ["档案维护", BookOpen],
   suppliers: ["供应商管理", Truck, "name contact phone"],
   employees: ["人事管理", Users, "name department position phone"],
   attendance: ["考勤管理", CalendarCheck],
@@ -138,7 +148,15 @@ const fields = {
   department: "部门",
   position: "岗位",
 };
+const detail = ref(null);
+function inspect(row) {
+  error.value = "";
+  detail.value = row;
+}
+const partial = row => ["部分发货","部分入库"].includes(row.status);
 const actions = {
+  部分发货: ["ship", "发完剩余"],
+  部分入库: ["receive", "收完剩余"],
   待发货: ["ship", "确认发货"],
   待入库: ["receive", "确认入库"],
   待生产: ["start", "领料开工"],
@@ -149,11 +167,16 @@ const db = ref(null),
   keyword = ref(""),
   form = ref(null),
   busy = ref(false),
-  error = ref(""),
-  mobile = ref(false);
-const login = ref({ username: "admin", password: "" });
+  error = ref("");
 const page = computed(() => pages[tab.value]);
 const warehouse = ref(0);
+const progress = ref("");
+function stage(order) {
+  if(order.status==="已取消")return order.status;
+  if(order.approval!=="已批准")return order.approval;
+  return order.status;
+}
+const stages = computed(()=>trade.value ? [...new Set(db.value[tab.value].map(stage))] : []);
 const category = ref(0);
 const editing = ref(null);
 const cols = computed(() => {
@@ -261,7 +284,7 @@ const numeric = (k) =>
 function display(r, k, t = tab.value) {
   if (k === "approval" && r.status === "已取消" && r.approval === "待审批") return "—";
   if (k === "status" && r.approval && r.approval !== "已批准" && r.status !== "已取消") return "未执行";
-  if (k === "approval" && r.review_note) return r.approval + "\n" + r.review_note;
+  if (k === "approval") return r.approval;
   if (k === "local_stock") return stockAt(warehouse.value, r.id);
   if (k === "category_id" && !r[k]) return "未分类";
   if (r.items) {
@@ -279,6 +302,7 @@ function display(r, k, t = tab.value) {
 const rows = computed(() =>
   db.value[tab.value]
     .filter((r) => {
+      if (trade.value && progress.value && stage(r)!==progress.value) return false;
       if (tab.value === "products")
         return !category.value || (r.category_id ?? -1) === category.value;
       if (!warehouse.value) return true;
@@ -312,47 +336,6 @@ function countProducts(id) {
       .length;
   return db.value.products.filter((x) => x.category_id === id).length;
 }
-const low = computed(() =>
-  db.value.products.filter((x) => x.stock <= x.min_stock),
-);
-const stats = computed(() => [
-  [
-    "待发货订单",
-    db.value.sales.filter((x) => x.status === "待发货" && x.approval === "已批准").length,
-    "sales",
-    ShoppingCart,
-  ],
-  [
-    "待入库采购",
-    db.value.purchases.filter((x) => x.status === "待入库" && x.approval === "已批准").length,
-    "purchases",
-    PackageOpen,
-  ],
-  [
-    "生产中工单",
-    db.value.production.filter((x) => x.status === "生产中").length,
-    "production",
-    Factory,
-  ],
-  ["低库存商品", low.value.length, "products", TriangleAlert],
-]);
-const day = (i) =>
-  new Date(Date.now() + 28800000 - i * 86400000).toISOString().slice(0, 10);
-const chart = computed(() =>
-  Array.from({ length: 7 }, (_, i) => {
-    const date = day(6 - i),
-      items = db.value.movements.filter((x) => x.created_at.startsWith(date));
-    return {
-      date,
-      values: [1, -1].map((sign) =>
-        items.reduce((n, x) => n + Math.max(0, x.qty * sign), 0),
-      ),
-    };
-  }),
-);
-const step = computed(() =>
-  Math.ceil(Math.max(4, ...chart.value.flatMap((d) => d.values)) / 4),
-);
 async function api(path, data) {
   const res = await fetch("/api/" + path, {
     method: data ? "POST" : "GET",
@@ -365,19 +348,21 @@ async function api(path, data) {
   if (res.status === 401) {
     delete sessionStorage.token;
     db.value = null;
-    form.value = null;
+    form.value = detail.value = null;
+    go("home");
   }
   const obj = await res.json();
   if (!res.ok)
     throw Error(typeof obj.detail === "string" ? obj.detail : "请检查输入内容");
   return obj;
 }
-function go(t) {
+function go(t,filter="") {
+  detail.value = null;
   warehouse.value = category.value = 0;
   editing.value = null;
   tab.value = t;
-  mobile.value = false;
-  keyword.value = "";
+  keyword.value = filter;
+  progress.value = "";
   error.value = "";
 }
 async function run(path, data) {
@@ -389,7 +374,7 @@ async function run(path, data) {
       const out = await api(path, data);
       if (path === "login") {
         sessionStorage.token = out.token;
-        login.value.password = "";
+
       }
       form.value = null;
       if (path === "logout") {
@@ -400,6 +385,7 @@ async function run(path, data) {
       }
     }
     db.value = await api("state");
+    if (progress.value && !stages.value.includes(progress.value)) progress.value="";
     if (!menus.value[tab.value]) go("home");
     return true;
   } catch (e) {
@@ -418,48 +404,11 @@ onMounted(() => {
 });
 </script>
 <template>
-  <section v-if="!db" class="login">
-    <form class="card" @submit.prevent="run('login', login)">
-      <h1><Layers /> 云仓 ERP</h1>
-      <p>登录企业管理工作台</p>
-      <label
-        >账号<input
-          required
-          v-model.trim="login.username"
-          autocomplete="username"
-      /></label>
-      <label
-        >密码<input
-          required
-          type="password"
-          v-model="login.password"
-          autocomplete="current-password"
-      /></label>
-      <p class="error">{{ error }}</p>
-      <button class="primary" :disabled="busy">登 录</button>
-    </form>
-  </section>
+  <LoginPage v-if="!db" :run="run" :busy="busy" :error="error"/>
   <template v-else>
-    <aside :class="{ open: mobile }">
-      <h2><Layers /> 云仓 ERP <X class="mobile" @click="mobile = false" /></h2>
-      <template v-for="(v, k) in menus" :key="k">
-        <small v-if="v[3]">{{ v[3] }}</small>
-        <button @click="go(k)" :class="{ active: tab === k }">
-          <component :is="v[1]" />{{ v[0] }}
-        </button>
-      </template>
-      <footer>云仓管理系统</footer>
-    </aside>
-    <main>
-      <header>
-        <Menu class="mobile" @click="mobile = true" />云仓 ERP <ChevronRight />
-        <strong>{{ page[0] }}</strong><i /><button title="刷新" @click="run()">
-          <RefreshCw /></button
-        ><b class="avatar">{{ db.me.username[0].toUpperCase() }}</b> {{ db.me.username }}
-        <button title="退出登录" @click="run('logout', {})"><LogOut /></button>
-      </header>
-      <article>
-        <component v-if="panels[tab]" :is="panels[tab]" :key="tab" :tab="tab" :db="db" :run="run" :busy="busy" :error="error" />
+    <Workspace :menus="menus" :db="db" :tab="tab" :go="go" :run="run" :busy="busy">
+        <Dashboard v-if="tab==='home' && !['hr','finance'].includes(db.me.role)" :db="db" :go="go"/>
+        <component v-else-if="panels[tab]" :is="panels[tab]" :key="tab" :tab="tab" :db="db" :run="run" :busy="busy" :error="error" />
         <ExcelPanel v-else-if="tab === 'excel'" :db="db" :run="run" />
         <Operations
           v-else-if="
@@ -488,8 +437,8 @@ onMounted(() => {
           <div class="title">
             <h1>{{ tab === "home" ? "运营概览" : page[0] }}</h1>
             <i />
-            <span v-if="tab === 'home'"><CalendarDays /> {{ day(0) }}</span>
-            <button v-else class="primary" @click="openForm()">
+
+            <button v-if="tab!=='home'" class="primary" @click="openForm()">
               <Plus />{{
                 tab === "movements"
                   ? "调整库存"
@@ -508,103 +457,6 @@ onMounted(() => {
               <button v-if="key !== 'home'" @click="go(key)"><component :is="value[1]"/>{{value[0]}}<ArrowRight/></button>
             </template>
           </section>
-          <template v-else-if="tab === 'home'">
-            <div class="stats">
-              <button
-                class="card"
-                v-for="[title, n, key, icon] in stats"
-                @click="go(key)"
-              >
-                <component :is="icon" />
-                <div>
-                  {{ title }}<strong>{{ n }}</strong>
-                </div>
-                <i /><ChevronRight />
-              </button>
-            </div>
-            <div class="grid">
-              <section class="card">
-                <h3>
-                  近七日出入库 <i /><small>● 入库　<em>● 出库</em></small>
-                </h3>
-                <div class="chart">
-                  <div
-                    v-for="n in 5"
-                    class="line"
-                    :style="{ bottom: (n - 1) * 25 + '%' }"
-                  >
-                    <small>{{ step * (n - 1) }}</small>
-                  </div>
-                  <div class="bars" v-for="d in chart">
-                    <div
-                      v-for="(n, j) in d.values"
-                      :style="{ height: (n / step) * 25 + '%' }"
-                      :title="(j ? '出库 ' : '入库 ') + n"
-                    ></div>
-                    <small>{{ d.date.slice(5) }}</small>
-                  </div>
-                </div>
-              </section>
-              <section class="card">
-                <h3>
-                  库存预警 <i /><button @click="go('products')">
-                    全部库存 <ArrowRight />
-                  </button>
-                </h3>
-                <div class="alert" v-for="x in low.slice(0, 4)">
-                  <Boxes />{{ x.name }}<i /><b>剩 {{ x.stock }} {{ x.unit }}</b>
-                </div>
-                <p v-if="!low.length">库存充足</p>
-              </section>
-            </div>
-            <section class="card">
-              <h3>
-                最近销售订单<i /><button @click="go('sales')">
-                  全部订单 <ArrowRight />
-                </button>
-              </h3>
-              <div class="scroll">
-                <table>
-                  <thead>
-                    <tr>
-                      <th
-                        v-for="t in [
-                          '订单编号',
-                          '客户',
-                          '商品',
-                          '数量',
-                          '金额 (元)',
-                          '状态',
-                        ]"
-                      >
-                        {{ t }}
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    <tr v-for="r in db.sales.slice(0, 5)">
-                      <td
-                        v-for="k in [
-                          'no',
-                          'partner_id',
-                          'product_id',
-                          'qty',
-                          'amount',
-                          'status',
-                        ]"
-                      >
-                        <span :class="{ tag: k === 'status' }">{{
-                          k === "status" && r.status !== "已取消" && r.approval !== "已批准"
-                            ? r.approval : display(r, k, "sales")
-                        }}</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-              <p v-if="!db.sales.length">暂无订单</p>
-            </section>
-          </template>
           <section v-else class="card">
             <h3 class="filters">
               <Search /><input v-model="keyword" placeholder="搜索当前列表" />
@@ -631,13 +483,17 @@ onMounted(() => {
                   {{ w.name }}
                 </option>
               </select>
+              <select v-if="trade" v-model="progress" aria-label="订单进度">
+                <option value="">全部进度</option>
+                <option v-for="s in stages" :value="s">{{s}}</option>
+              </select>
               <i /><small>共 {{ rows.length }} 条</small>
             </h3>
             <div class="scroll">
-              <table>
+              <table :class="{trades:trade}">
                 <thead>
                   <tr>
-                    <th v-for="k in cols">{{ label(k) }}</th>
+                    <th v-for="k in cols">{{ trade && k === "qty" ? (tab === "sales" ? "已发 / 订购" : "已收 / 订购") : label(k) }}</th>
                     <th v-if="['categories', 'warehouses'].includes(tab)">
                       {{ tab === "categories" ? "商品种类" : "在库商品种类" }}
                     </th>
@@ -658,14 +514,19 @@ onMounted(() => {
                 </thead>
                 <tbody>
                   <tr v-for="r in rows" :key="r.id">
-                    <td v-for="k in cols">
+                    <td v-for="k in cols" :class="'col-'+k" :title="k==='approval' ? r.review_note : undefined">
                       <span
                         :class="{
+                          done: ['已批准','已发货','已入库','正常'].includes(display(r,k)),
+                          muted: ['未执行','已取消'].includes(display(r,k)),
                           tag: ['status', 'warning', 'approval'].includes(k),
                           warn: ['库存偏低','待审批','已驳回'].includes(display(r, k)),
                         }"
-                        >{{ display(r, k) }}</span
+                        >{{ trade && k === "qty" ? r.items.map(i => (i.fulfilled_qty || 0) + " / " + i.qty).join("\n") : display(r, k) }}</span
                       >
+                      <div v-if="trade && k==='qty' && partial(r)" class="meter" title="按订单数量计算的收发进度">
+                        <div :style="{width:100*r.items.reduce((n,i)=>n+i.fulfilled_qty,0)/r.items.reduce((n,i)=>n+i.qty,0)+'%'}"></div>
+                      </div>
                     </td>
                     <template v-if="['categories', 'warehouses'].includes(tab)">
                       <td>{{ countProducts(r.id) }}</td>
@@ -684,14 +545,10 @@ onMounted(() => {
                           <button v-if="r.approval === '已批准'" @click="change(r, actions[r.status])">
                             {{ actions[r.status][1] }}</button>
                           <button v-else-if="menus.approvals && r.approval === '待审批'" @click="go('approvals')">去审批</button>
-                          <button
-                            v-if="r.status !== '生产中'"
-                            @click="change(r, ['cancel', '取消'])"
-                          >
-                            取消
-                          </button>
                         </div>
-                        <button @click="printDocument(tab, r, db)">打印</button>
+                        <button v-if="trade" @click="inspect(r)" :title="actions[r.status] && r.approval==='已批准'?'分批收发与履约明细':'履约明细'">{{actions[r.status] && r.approval==='已批准'?(tab==='sales'?'分批发货':'分批入库'):'履约明细'}}</button>
+                        <button class="row-icon" title="打印" aria-label="打印" @click="printDocument(tab, r, db)"><Printer/></button>
+                        <button v-if="actions[r.status]&&!partial(r)" class="row-icon cancel-order" title="取消订单" aria-label="取消订单" @click="change(r, ['cancel','取消'])"><Ban/></button>
                       </div>
                     </td>
                   </tr>
@@ -701,19 +558,20 @@ onMounted(() => {
             <p v-if="!rows.length">暂无符合条件的数据</p>
           </section>
         </template>
-      </article>
-    </main>
+    </Workspace>
+    <Fulfillment v-if="detail" :order="detail" :tab="tab" :db="db" :run="run" :error="error" :busy="busy" @close="detail = null; error = ''"/>
     <div v-if="form" class="overlay">
-      <form class="card" :class="{ trade }" @submit.prevent="save">
-        <h3>
+      <form class="card entry-form" :class="{ trade, wide: !editing && inputs.length > 3 }" @submit.prevent="save"
+            role="dialog" aria-modal="true" aria-labelledby="entry-title" @keydown.esc="!busy && (form = null, error = '')">
+        <h3 id="entry-title">
           {{
             editing
               ? "修改分类 · " + editing.name
               : tab === "movements"
                 ? "调整库存"
-                : "新增记录 · " + page[0]
+                : "新增" + page[0].replace("管理", "").replace("商品库存", "商品")
           }}<i /><button
-            type="button"
+            type="button" aria-label="关闭" :disabled="busy"
             @click="
               form = null;
               error = '';
@@ -722,7 +580,11 @@ onMounted(() => {
             <X />
           </button>
         </h3>
-        <label v-for="k in inputs"
+        <div class="entry-body">
+        <div class="entry-fields">
+        <template v-for="k in inputs" :key="k">
+          <strong class="entry-divider" v-if="k === 'warehouse_id' && tab === 'products'">库存设置</strong>
+        <label :class="{full: k === 'warehouse_id' && tab === 'products'}"
           >{{
             tab === "products" && k === "stock"
               ? "期初库存"
@@ -737,6 +599,7 @@ onMounted(() => {
             v-model="form[k]"
             :required="k !== 'category_id'"
           >
+            <option v-if="k !== 'category_id'" disabled :value="undefined">请选择{{ label(k) }}</option>
             <option v-if="k === 'category_id'" :value="null">未分类</option>
             <option
               v-for="x in options(k, tab)"
@@ -749,6 +612,7 @@ onMounted(() => {
           <input
             v-else
             v-model="form[k]"
+            :placeholder="numeric(k) ? '请输入数量' : '请输入' + label(k)"
             :type="numeric(k) ? 'number' : 'text'"
             :step="k === 'price' ? 0.01 : 1"
             :min="
@@ -761,6 +625,8 @@ onMounted(() => {
             required
           />
         </label>
+        </template>
+        </div>
         <p
           class="warehouse-note"
           v-if="tab === 'transfers' && db.warehouses.length < 2"
@@ -778,7 +644,7 @@ onMounted(() => {
         </p>
         <template v-if="trade">
           <div class="flex detail-title">
-            <strong>商品明细</strong><i />
+            <strong>商品明细</strong><small>{{ form.items.length }} / 100</small><i />
             <button
               type="button"
               :disabled="form.items.length >= 100"
@@ -787,13 +653,16 @@ onMounted(() => {
               <Plus /> 添加商品
             </button>
           </div>
+          <div class="line-head" aria-hidden="true">
+            <span>序号</span><span>商品</span><span>数量</span><span>单价（元）</span><span>小计（元）</span>
+          </div>
           <div
             class="order-line"
             v-for="(item, index) in form.items"
             :key="index"
           >
-            <label
-              >商品
+            <span class="line-no">{{ index + 1 }}</span>
+            <label><span class="line-label">商品</span>
               <select v-model="item.product_id" required>
                 <option disabled value="">请选择商品</option>
                 <option
@@ -811,8 +680,7 @@ onMounted(() => {
                 </option>
               </select>
             </label>
-            <label
-              >数量
+            <label><span class="line-label">数量</span>
               <input
                 v-model="item.qty"
                 type="number"
@@ -821,8 +689,7 @@ onMounted(() => {
                 required
               />
             </label>
-            <label
-              >单价 (元)
+            <label><span class="line-label">单价（元）</span>
               <input
                 v-model="item.price"
                 type="number"
@@ -834,7 +701,7 @@ onMounted(() => {
               />
             </label>
             <div class="subtotal">
-              小计 (元)<strong>{{ total([item]) }}</strong>
+              <span class="line-label">小计（元）</span><strong>{{ total([item]) }}</strong>
             </div>
             <button
               type="button"
@@ -846,24 +713,47 @@ onMounted(() => {
               <X />
             </button>
           </div>
-          <div class="flex order-total">
+          <button type="button" class="extra-line" v-if="form.items.length > 4" :disabled="form.items.length >= 100" @click="form.items.push(newItem())"><Plus/>继续添加</button>
+        </template>
+        </div>
+        <div class="entry-footer">
+          <p class="error" role="alert" v-if="error">{{ error }}</p>
+          <div v-if="trade" class="flex order-total">
             共
             {{ form.items.filter((x) => x.product_id).length }}
             种商品<i />订单合计
             <strong>¥ {{ total(form.items) }}</strong>
           </div>
-        </template>
-        <p class="error">{{ error }}</p>
-        <button class="primary" :disabled="busy">保存</button>
+          <div class="form-actions">
+            <button type="button" :disabled="busy" @click="form = null; error = ''">取消</button>
+            <button class="primary" :disabled="busy">{{ busy ? '保存中…' : '保存' }}</button>
+          </div>
+        </div>
       </form>
     </div>
   </template>
 </template>
 
 <style scoped>
-aside {scrollbar-width:thin;scrollbar-color:#365274 #11213b}
-aside button {padding:8px 14px;margin-bottom:2px}
-aside h2 {padding-bottom:16px}
-aside small {margin-top:13px}
-td span {max-width:240px; overflow-wrap:anywhere}
+td span {max-width:240px;overflow-wrap:anywhere}
+.trades :is(td,th){padding:13px 9px;font-size:13px}
+.trades td:last-child>.flex{max-width:225px;flex-wrap:wrap;gap:3px}
+.trades td:last-child .flex .flex{gap:2px}
+.trades td:last-child button{padding:5px 4px;font-size:12px}
+.trades td:last-child{background:white}
+.trades td:last-child .row-icon{color:#63748b;padding:6px}
+.trades .row-icon svg{width:15px;height:15px}
+.trades td:last-child .row-icon:hover{color:#2658d5;box-shadow:none}
+.trades td:last-child .cancel-order:hover{color:#ba382d;background:#fff0ee}
+.trades td:last-child>.flex>.flex button{font-weight:600}
+.trades tr:hover td:last-child{background:#f2f6fc}
+.trades .col-created_at span{white-space:normal;max-width:85px;color:#748099;font-size:12px}
+.trades .col-no span{font-weight:600;font-size:12px}
+.meter{height:4px;border-radius:4px;background:#e9e9f9;margin-top:4px;overflow:hidden}
+.meter div{height:100%;border-radius:4px;background:#2658d5;animation:fill-bar .6s ease both;transform-origin:left}
+@keyframes fill-bar{from{transform:scaleX(0)}}
+.trades .col-amount span{font-weight:650}
+@media(min-width:850px){
+  .trades :is(th,td):last-child{position:sticky;right:0;box-shadow:-4px 0 8px -7px #74849c}
+}
 </style>

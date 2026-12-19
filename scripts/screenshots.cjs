@@ -21,9 +21,11 @@ async function capture() {
     browser = await chromium.launch({
       channel: process.platform === "win32" ? "msedge" : undefined,
     });
-    const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
+    const page = await browser.newPage({ reducedMotion:"reduce", viewport: { width: 1440, height: 960 } });
     page.setDefaultTimeout(8000);
     await page.goto("http://" + host);
+    await page.locator("input").first().waitFor();
+    await page.screenshot({path:path.join(staging,"login.png"),animations:"disabled"});
     await page.locator("input").nth(0).fill("admin");
     await page.locator("input").nth(1).fill("admin");
     await page.locator("form button").last().click();
@@ -55,11 +57,30 @@ async function capture() {
       const res = await page.request.post("http://" + host + "/api/" + endpoint, {headers,data});
       if (!res.ok()) throw Error(await res.text());
     }
+    const post = async (path,data) => {
+      const r=await page.request.post("http://"+host+"/api/"+path,{headers,data});
+      if (!r.ok()) throw Error(await r.text());
+      return r.json();
+    };
+    const order = await post("sales",{partner_id:1,warehouse_id:1,items:[
+      {product_id:5,qty:120,price:89},{product_id:8,qty:110,price:239}]});
+    await post("sales/"+order.id+"/approve",{note:"按交付计划分批发货"});
+    await post("sales/"+order.id+"/ship",{items:[{product_id:5,qty:12},{product_id:8,qty:8}],
+      reference:"demo-shipment",note:"首批发往杭州仓"});
+    await post("purchases/2/receive",{items:[{product_id:2,qty:10}],note:"首批验收",reference:"demo-receipt"});
+    // Distribute the disposable demo's opening balances over the preceding week.
+    compose("exec","-T","api","python","-c",`import sqlite3, os
+db=sqlite3.connect(os.environ['DB_PATH'])
+for i,days in enumerate([6,6,5,4,4,4,3,2,2,1,1,1,1,0,0,0,0,0,0,0],1):
+    db.execute("UPDATE movements SET created_at=datetime(created_at,?) WHERE id=?",("-"+str(days)+" days",i))
+db.commit()`);
     await page.reload();
     await page.getByText("运营概览", { exact: true }).waitFor();
+    await page.setViewportSize({width:1440,height:1040});
     fs.mkdirSync(dest, { recursive: true });
     for (const [label, name] of [
       ["工作台", "dashboard"], ["销售订单", "sales"],
+      ["补货计划","planning"], ["档案维护","records"], ["采购订单","purchases"],
       ["生产工单", "production"], ["商品库存", "inventory"],
       ["库存流水", "movements"], [/调拨/, "transfers"],
       [/物料清单|BOM/i, "bom"], [/仓库管理|仓库档案/, "warehouses"],
@@ -68,7 +89,7 @@ async function capture() {
       ["考勤管理","attendance"], ["薪资管理","payroll"], ["账号权限","users"], ["操作审计","audit"],
       ["财务管理","finance"], ["Excel 导入导出","excel"],
     ]) {
-      await page.locator("aside").getByRole("button", { name: label }).click();
+      await require("./navigate.cjs")(page,label);
       if (name === "excel") {
         const [download] = await Promise.all([
           page.waitForEvent("download"),
@@ -101,6 +122,7 @@ async function capture() {
         }
         await page.locator("tbody input").nth(1).waitFor();
       }
+      await page.mouse.move(2,2);
       await page.evaluate(() => document.fonts.ready);
       await page.screenshot({ path: path.join(staging, name + ".png"), animations: "disabled", fullPage: true });
       if (name === "sales") {
@@ -110,6 +132,17 @@ async function capture() {
         await page.screenshot({path:path.join(staging,"print.png"),animations:"disabled"});
         await dialog.getByRole("button",{name:"关闭"}).click();
       }
+      if (name === "sales") {
+        await page.locator("tbody tr").filter({hasText:"部分发货"}).first().getByText("分批发货").click();
+        const modal=page.locator("form.fulfillment");
+        await modal.locator(".history").first().waitFor();
+        await page.screenshot({path:path.join(staging,"fulfillment.png"),animations:"disabled"});
+        await modal.getByRole("button",{name:"打印批次"}).first().click();
+        const preview=page.locator("dialog.preview-sheet");
+        await preview.getByText("销售出库单",{exact:true}).waitFor();
+        await preview.getByRole("button",{name:"关闭"}).click();
+        await modal.getByRole("button",{name:"关闭"}).click();
+      }
       if (name === "production") {
         await page.getByRole("button", { name: "新增生产工单" }).click();
         const form = page.locator("form.production");
@@ -118,9 +151,11 @@ async function capture() {
         await page.screenshot({ path: path.join(staging, "demand.png"), animations: "disabled" });
         await form.getByRole("button", { name: "关闭" }).click();
       }
+      if(name==="dashboard")await page.setViewportSize({width:1440,height:960});
       console.log(label, name);
     }
     await require("./check_roles.cjs")(browser, host, password);
+    await require("./check_supply.cjs")(page);
     await require("./check_workflow.cjs")(page);
     for (const file of fs.readdirSync(staging)) {
       fs.copyFileSync(path.join(staging, file), path.join(dest, file));

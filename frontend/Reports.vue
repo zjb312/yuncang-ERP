@@ -25,7 +25,7 @@ const stats=computed(()=>{
       if(index===0){
         customers.set(r.partner_id,(customers.get(r.partner_id)||0)+net);
         for(const item of r.items){
-          const qty=item.qty-(item.returned_qty||0);
+          const qty=item.fulfilled_qty-(item.returned_qty||0);
           productSales.set(item.product_id,(productSales.get(item.product_id)||0)+qty*Math.round(item.price*100));
         }
       }
@@ -73,7 +73,7 @@ function download(){
       <tbody><tr v-for="[month,values] in stats.months"><td>{{month}}</td><td v-for="v in values">{{cash(v)}}</td><td>{{cash(values[2]-values[3])}}</td></tr></tbody>
     </table></div>
     <p v-if="!stats.months.length">所选期间没有已履约订单或收付记录。</p>
-    <p>销售与采购按下单日期统计已履约订单，扣除截至当前的退货。收付款按登记日期统计并抵减退款，收付净额仅反映客户与供应商往来。</p>
+    <p>销售与采购按下单日期汇总已发货或已入库的部分，扣除截至当前的退货。收付款按登记日期统计并抵减退款，收付净额仅反映客户与供应商往来。</p>
   </section>
   <div class="rankings">
     <section class="card" v-for="(rows,i) in stats.ranks">

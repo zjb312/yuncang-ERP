@@ -1,0 +1,140 @@
+/* Business dialogs only. The sign-in page has a separate layout. */
+body:has(.overlay){overflow:hidden}
+body .overlay{
+  --accent:#2658d5;
+  --edge:#e4e8ef;
+  --space:24px;
+  inset:0;
+  height:100dvh;
+  min-height:0;
+  background:rgba(15,25,40,.34);
+  backdrop-filter:none;
+  z-index:90;
+  padding:0;
+}
+.overlay form.card{
+  max-height:min(92dvh,960px);
+  max-width:calc(100vw - 36px);
+  overscroll-behavior:contain;
+  padding:0 var(--space) var(--space);
+  color:#182231;
+  border:1px solid #dfe4eb;
+  border-radius:12px;
+  background:white;
+  box-shadow:0 16px 58px #0c1b382b,0 3px 8px #0c1b3809;
+  scrollbar-width:thin;
+  scrollbar-color:#cbd3df transparent;
+}
+.overlay form.card>h3:first-child{
+  position:sticky;
+  top:0;
+  z-index:2;
+  flex:none;
+  margin:0 calc(-1 * var(--space)) 20px;
+  padding:16px var(--space);
+  min-height:62px;
+  color:#162237;
+  font-size:17px;
+  font-weight:650;
+  line-height:1.45;
+  overflow-wrap:anywhere;
+  border-bottom:1px solid var(--edge);
+  background:#fff;
+}
+.overlay form.card>h3:first-child button{
+  color:#637188;
+  flex:none;
+  margin-right:-6px;
+  padding:6px;
+  background:none;
+  border:0;
+}
+.overlay form.card>h3:first-child button:hover{background:#f0f3f7;color:#192536}
+.overlay form.card label{color:#3f4d60;font-size:13px;line-height:1.5;font-weight:500}
+.overlay form.card :is(input:not([type=checkbox]),select,textarea){
+  border:1px solid #cfd7e2;
+  background:#fff;
+  border-radius:6px;
+  font-size:14px;
+  font-weight:400;
+  color:#172334;
+  min-height:39px;
+  padding:8px 11px;
+  outline:0;
+  box-shadow:0 1px 2px #0d214008;
+  transition:border-color .15s,box-shadow .15s;
+}
+.overlay form.card label :is(input,select,textarea){margin-top:6px}
+.overlay form.card :is(input,textarea)::placeholder{color:#8b97a8}
+.overlay form.card :is(input:not([type=checkbox]),select,textarea):hover{border-color:#a2afc2}
+.overlay form.card :is(input:not([type=checkbox]),select,textarea):focus{border-color:var(--accent);box-shadow:0 0 0 3px #2658d517}
+.overlay form.card :is(input,select):disabled{color:#8995a7;background:#f5f6f9}
+.overlay form.card button{border-radius:6px;font-size:13px;line-height:1.4;justify-content:center}
+.overlay form.card button.primary{background:var(--accent);box-shadow:none;min-height:38px;padding:8px 20px;color:#fff;font-size:14px;font-weight:500}
+.overlay form.card button.primary:hover:not(:disabled){background:#1e48b6;transform:none}
+.overlay form.card>button.primary:last-child{position:sticky;bottom:0;z-index:1;box-shadow:0 0 0 10px white;margin-top:20px}
+.overlay form.card button:disabled{cursor:not-allowed;opacity:.45}
+.overlay form.card p.error:empty{display:none}
+.overlay form.card p.error{color:#bc342c;font-size:13px;margin:10px 0}
+.overlay form.card .warehouse-note{background:#f5f7fa;color:#42536b;margin:14px 0 0;font-size:13px}
+.overlay form.card.entry-form,.overlay form.card.fulfillment{display:flex;flex-direction:column;overflow:hidden;padding:0}
+.overlay form.card.entry-form{width:460px}
+.overlay form.card.entry-form.wide{width:630px}
+.overlay form.card.entry-form.trade{width:890px}
+.overlay form.card:is(.entry-form,.fulfillment)>h3:first-child{margin:0;position:static}
+.overlay .entry-body{min-height:0;overflow:auto;overscroll-behavior:contain;padding:22px var(--space);scrollbar-width:thin}
+.overlay .entry-fields{display:grid;gap:17px 20px}
+.overlay :is(.trade,.wide) .entry-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.overlay .entry-fields label{min-width:0;margin:0}
+.overlay .entry-fields :is(.full,.entry-divider){grid-column:1/-1}
+.overlay .entry-divider{border-top:1px solid var(--edge);padding-top:18px;margin-top:3px}
+.overlay .entry-form .detail-title{padding:24px 0 12px;margin:0;gap:9px}
+.overlay .detail-title small{font-size:12px;color:#758196;font-weight:400}
+.overlay .detail-title button{color:var(--accent);border:1px solid #c9d5ed;padding:6px 10px}
+.overlay .detail-title button svg{width:15px;height:15px}
+.overlay .entry-form :is(.line-head,.order-line){
+  display:grid;
+  grid-template-columns:30px minmax(0,2.6fr) minmax(0,.82fr) minmax(0,1fr) minmax(0,1.1fr) 26px;
+  align-items:center;
+  gap:12px;
+  margin:0;
+  padding:13px 10px;
+  border-bottom:1px solid var(--edge);
+  border-radius:0;
+  color:#647288;
+  font-size:12px;
+  font-variant-numeric:tabular-nums;
+  background:#fff;
+}
+.overlay .entry-form .line-head{padding-block:10px;background:#f5f7fa;border-radius:6px 6px 0 0}
+.overlay .entry-form .line-head span:nth-child(5){justify-content:flex-end}
+.overlay .entry-form .order-line .line-label{display:none}
+.overlay .line-no{justify-content:center}
+.overlay form.card .order-line label :is(select,input){margin:0;min-width:0;width:100%;text-overflow:ellipsis;font-size:13px;padding-inline:8px}
+.overlay .order-line .subtotal strong{margin:0;line-height:1.5;text-align:right;overflow-wrap:anywhere;font-size:14px;font-weight:550}
+.overlay .order-line button{padding:4px;margin:0;color:#75839a}
+.overlay .order-line button:not(:disabled):hover{color:#ba362e;background:#fff3f2}
+.overlay .extra-line{margin:12px auto 0}
+.overlay .entry-footer{background:white;display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:14px 22px;flex:none;padding:16px var(--space);border-top:1px solid var(--edge)}
+.overlay .entry-footer .order-total{flex:1;gap:10px;min-width:max-content;padding:0;color:#66748a;font-size:13px}
+.overlay .entry-footer .order-total strong{font-size:19px;color:#172235;letter-spacing:-.25px;font-variant-numeric:tabular-nums}
+.overlay form.card .entry-footer p.error{flex-basis:100%;margin:0}
+.overlay .form-actions{display:flex;gap:10px}
+.overlay .form-actions button{border:1px solid #d6dee8;color:#324258;padding:8px 17px}
+.overlay .form-actions button.primary{width:auto;margin:0;border:none;min-width:85px}
+@media(max-width:720px){
+  .overlay form.card{--space:16px;max-height:95dvh;max-width:calc(100vw - 20px)}
+  .overlay form.card>h3:first-child{padding-block:12px;min-height:52px}
+  .overlay .entry-body{padding-block:16px}
+  .overlay .entry-form :is(.line-head,.order-line .line-no){display:none}
+  .overlay .entry-form .order-line{position:relative;grid-template-columns:1fr 1fr 1fr;gap:10px;padding:12px 0}
+  .overlay .order-line label:first-of-type{grid-column:1/-1;padding-right:37px}
+  .overlay .order-line button{position:absolute;right:2px;top:41px}
+  .overlay .entry-form .order-line .line-label{display:block;font-size:12px;color:#647288;margin-bottom:5px}
+  .overlay .order-line .subtotal strong{line-height:39px;text-align:left}
+  .overlay .entry-footer .order-total{flex-basis:100%;min-width:0;flex-wrap:wrap}
+  .overlay .entry-footer{gap:12px;padding-block:12px}
+}
+@media(max-width:480px){
+  .overlay :is(.trade,.wide) .entry-fields{grid-template-columns:1fr;gap:12px}
+}

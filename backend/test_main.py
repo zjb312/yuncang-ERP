@@ -57,7 +57,7 @@ class ERPTests(unittest.TestCase):
         data = dict(partner_id=1, items=items)
         sale = self.post("sales", data)
         before = self.state()
-        self.assertEqual(before["sales"][0]["items"], items)
+        self.assertEqual(before["sales"][0]["items"], [dict(i,fulfilled_qty=0,returned_qty=0) for i in items])
         self.post(f"sales/{sale}/ship", code=409)
         self.assertEqual(self.state(), before)
         purchase = self.post("purchases", data)
