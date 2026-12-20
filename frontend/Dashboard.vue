@@ -51,7 +51,7 @@ const shortcuts=[
   ["扫码出入库","scan",ScanBarcode,"#2658d5"],
   ["仓库调拨","transfers",ArrowLeftRight,"#009f8b"],
   ["补货计划","planning",Boxes,"#297de5"],
-  ["物料清单","boms",ClipboardList,"#de7c22"],
+  ["预留与拣货","reservations",ClipboardList,"#de7c22"],
 ];
 const customers=computed(()=>new Map(props.db.customers.map(r=>[r.id,r.name])));
 const orderTotal=r=>(r.items.reduce((s,i)=>s+Math.round(i.price*100)*i.qty,0)/100).toLocaleString("zh-CN",{minimumFractionDigits:2,maximumFractionDigits:2});

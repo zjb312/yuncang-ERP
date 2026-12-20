@@ -41,11 +41,20 @@ def export(data, kind):
         sheet(book, "可选仓库", ["仓库名称"], [(n,) for n in wh.values()])
         sheet(book, "可选分类", ["分类名称"], [(n,) for n in category.values()])
     elif kind == "inventory":
-        sheet(book, "商品总库存", ("编码","商品","单位","分类","总库存","安全库存"),
-              [(r["sku"],r["name"],r["unit"],category.get(r["category_id"]),r["stock"],r["min_stock"]) for r in data["products"]])
+        reserved = {}
+        for item in data["stocks"]:
+            pid = item["product_id"]
+            reserved[pid] = reserved.get(pid,0) + item["reserved"]
+        sheet(book, "商品总库存", ("编码","商品","单位","分类","总库存","安全库存","已预留","可用"),
+              [(r["sku"],r["name"],r["unit"],category.get(r["category_id"]),r["stock"],r["min_stock"],
+                reserved.get(r["id"],0),r["stock"]-reserved.get(r["id"],0)) for r in data["products"]])
         sku = {r["id"]:r["sku"] for r in data["products"]}
-        sheet(book, "分仓库存", ("仓库","编码","商品","结存"),
-              [(wh[r["warehouse_id"]],sku[r["product_id"]],product[r["product_id"]],r["qty"]) for r in data["stocks"]])
+        sheet(book, "分仓库存", ("仓库","编码","商品","结存","已预留","可用"),
+              [(wh[r["warehouse_id"]],sku[r["product_id"]],product[r["product_id"]],r["qty"],r["reserved"],r["available"]) for r in data["stocks"]])
+        sheet(book, "预留明细", ("销售单","仓库","商品编码","商品名称","预留","其中已拣","待拣"),
+              [(o["no"],wh[o["warehouse_id"]],sku[i["product_id"]],product[i["product_id"]],
+                i["reserved_qty"],i["picked_qty"],i["reserved_qty"]-i["picked_qty"])
+               for o in data["sales"] for i in o["items"] if i["reserved_qty"]])
         sheet(book, "库存流水", ("时间","仓库","商品","变动","结存","原因"),
               [(r["created_at"],wh[r["warehouse_id"]],product[r["product_id"]],r["qty"],r["balance"],r["reason"]) for r in data["movements"]])
     elif kind == "orders":

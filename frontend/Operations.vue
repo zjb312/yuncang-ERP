@@ -140,9 +140,16 @@ const current = computed(() => find(kind, form.value?.order_id));
 const item = computed(() =>
   current.value?.items.find((x) => x.product_id === form.value?.product_id),
 );
-const maxQty = computed(() =>
-  item.value ? item.value.fulfilled_qty - (item.value.returned_qty || 0) : 0,
-);
+const balance = pid => props.db.stocks.find(s => s.warehouse_id ===
+  (count ? form.value?.warehouse_id : current.value?.warehouse_id) && s.product_id === pid);
+const reserved = computed(() => balance(form.value?.product_id)?.reserved ?? 0);
+const refundable = line => {
+  const remaining = line.fulfilled_qty - (line.returned_qty || 0);
+  if (kind === "sales") return remaining;
+  const row = balance(line.product_id);
+  return Math.min(remaining,row?.available ?? row?.qty ?? 0);
+};
+const maxQty = computed(() => item.value ? refundable(item.value) : 0);
 function resetCount() {
   const f = form.value;
   f.expected = stock(f.warehouse_id, f.product_id);
@@ -287,17 +294,18 @@ async function save() {
         <label
           >实盘数量<input
             required
-            min="0"
+            :min="reserved"
             step="1"
             type="number"
             v-model="form.actual"
         /></label>
         <p v-if="form.product_id">
-          账面 {{ form.expected }}　差异
+          账面 {{ form.expected }}　预留 {{reserved}}　差异
           {{
             form.actual === "" ? "—" : form.actual - form.expected
           }}　确认后立即调整库存
         </p>
+        <p class="error" v-if="form.actual!=='' && form.actual<reserved">实盘数量低于预留数量，请先核对并释放相关销售预留。</p>
       </template>
       <template v-else-if="finance">
         <p>
@@ -348,7 +356,7 @@ async function save() {
               <option disabled value="">请选择商品</option>
               <option v-for="x in available(current)" :value="x.product_id">
                 {{ name("products", x.product_id) }} · 可退
-                {{ x.fulfilled_qty - (x.returned_qty || 0) }}
+                {{ refundable(x) }}
               </option>
             </select></label
           >
@@ -361,6 +369,7 @@ async function save() {
               :max="maxQty"
               v-model="form.qty"
           /></label>
+          <p v-if="item && kind==='purchases'" :class="{error:form.qty>maxQty}">本仓可用 {{balance(item.product_id)?.available??0}}，已预留 {{reserved}}，本次最多可退 {{maxQty}}。</p>
           <p v-if="item">
             退货金额 ¥
             {{ money(Math.round(item.price * 100) * form.qty) }}　确认后原仓{{
@@ -376,7 +385,7 @@ async function save() {
           maxlength="100"
       /></label>
       <p v-if="error" class="error">{{ error }}</p>
-      <button class="primary" :disabled="busy || (!count && !finance && !item)">
+      <button class="primary" :disabled="busy || (count && form.actual<reserved) || (!count && !finance && (!item || form.qty>maxQty))">
         确认登记
       </button>
     </form>

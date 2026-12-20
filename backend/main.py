@@ -1,6 +1,6 @@
 import json
 import os
-import access, barcode, workforce
+import access, barcode, workforce, reservations
 import sqlite3
 from contextlib import asynccontextmanager, contextmanager, closing
 from datetime import datetime, timedelta, timezone
@@ -72,6 +72,7 @@ def upgrade(db):
 
 def init_extensions(db):
     access.init(db)
+    reservations.init(db)
     barcode.init(db)
     workforce.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS fulfillments(
@@ -349,6 +350,7 @@ def state(token=Depends(authorize)):
                 r["items"] = []
             for row in db.execute(f"SELECT parent_id,material_id,qty FROM {table}_items ORDER BY id"):
                 by_id[row[0]]["items"].append(dict(material_id=row[1], qty=row[2]))
+        reservations.enrich(db,result)
         workforce.enrich(db,result)
         barcode.enrich(db,result)
         access.enrich(db,result,access.current(db,token))
@@ -358,6 +360,8 @@ def state(token=Depends(authorize)):
 def move(db, product_id, qty, reason, warehouse_id=1):
     if not qty:
         raise HTTPException(422, "调整数量不能为零")
+    if qty < 0 and -qty > reservations.available(db, warehouse_id, product_id):
+        raise HTTPException(409, "本仓可用库存不足，请核对实物和订单预留")
     db.execute("INSERT OR IGNORE INTO stocks VALUES(?,?,0)", (warehouse_id, product_id))
     row = db.execute("""UPDATE stocks SET qty=qty+? WHERE warehouse_id=? AND product_id=? AND qty+?>=0
                         RETURNING qty""", (qty, warehouse_id, product_id, qty)).fetchone()
@@ -532,6 +536,8 @@ def deliver(db, table, order, data, username):
         left[pid] -= qty
     batch_id = db.execute("""INSERT INTO fulfillments(kind,order_id,reference,created_at,username,note,items)
         VALUES(?,?,?,?,?,?,?)""", (table,key,reference,now(),username,note,json.dumps(items))).lastrowid
+    if sale:
+        reservations.adjust(db,order,"ship",items,username,now())
     label = "销售出库" if sale else "采购入库"
     for item in items:
         move(db,item["product_id"],-item["qty"] if sale else item["qty"],
@@ -547,6 +553,12 @@ def transition(db, table, key, action, data=None, username="系统"):
         raise HTTPException(404, "单据不存在")
     if (table,action) in (("sales","ship"),("purchases","receive")):
         return deliver(db,table,dict(order),data,username)
+    if table=="sales" and action in ("reserve","pick","release","cancel"):
+        sale = dict(order)
+        enrich_orders(db,table,[sale],key)
+        reservations.adjust(db,sale,action,data or {},username,now())
+        if action!="cancel":
+            return
     if action == "cancel" and order["status"] == ORDERS[table][1]:
         status = "已取消"
     else:
@@ -593,7 +605,7 @@ def act(table: str, key: Positive, action: str, data: dict | None = None, token=
                 if row and row[0] != "已批准":
                     raise HTTPException(409,"订单尚未批准")
             transition(db, table, key, action, data, user["username"])
-        labels = dict(approve="批准",reject="驳回",update="更新用户",cancel="取消",ship="发货",receive="入库",start="开工",finish="完工")
+        labels = dict(reserve="预留库存",release="释放库存",pick="确认拣货",approve="批准",reject="驳回",update="更新用户",cancel="取消",ship="发货",receive="入库",start="开工",finish="完工")
         access.log(db,user,labels.get(action,action),f"{table} #{key}")
     return {"id": key}
 

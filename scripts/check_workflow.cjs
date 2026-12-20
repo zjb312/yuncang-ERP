@@ -48,6 +48,13 @@ module.exports = async function checkWorkflow(page) {
     warehouse_id: warehouse, partner_id: 1, items: [trade(finished, 2)],
   });
   await api("sales/" + so + "/approve", {});
+  await api("sales/" + so + "/reserve", {});
+  const held=await api("state");
+  const available=held.stocks.find(s=>s.product_id===finished && s.warehouse_id===warehouse);
+  assert.equal(available.qty,3);
+  assert.equal(available.available,1);
+  await api("transfers",{product_id:finished,qty:2,from_id:warehouse,to_id:1},409);
+  await api("sales/" + so + "/pick", {});
   await api("sales/" + so + "/ship", {});
   const state = await api("state");
   for (const [pid, expected, local] of [[a, 14, 0], [b, 7, 0], [finished, 1, 1]]) {

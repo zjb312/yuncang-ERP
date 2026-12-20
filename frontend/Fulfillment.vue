@@ -14,11 +14,13 @@ const editable = order.approval === "已批准" && ["待发货","待入库","部
 const product = id => db.products.find(p => p.id === id);
 const note = ref("");
 const reference = crypto.randomUUID();
+const balance = id => db.stocks.find(s=>s.product_id===id && s.warehouse_id===order.warehouse_id);
 const rows = ref(order.items.map(i => ({
   ...i, count: 0, left: i.qty - i.fulfilled_qty,
-  stock: db.stocks.find(s => s.product_id === i.product_id && s.warehouse_id === order.warehouse_id)?.qty || 0,
+  stock: balance(i.product_id)?.qty ?? 0,
+  usable: (balance(i.product_id)?.available ?? balance(i.product_id)?.qty ?? 0) + (i.reserved_qty ?? 0),
 })));
-const limit = row => sale ? Math.min(row.left,row.stock) : row.left;
+const limit = row => sale ? Math.min(row.left,row.usable) : row.left;
 const items = computed(() => rows.value.filter(r=>r.count>0).map(r=>({product_id:r.product_id,qty:r.count})));
 const amount = computed(() => (rows.value.reduce((v,r)=>v + Math.round(r.price*100)*r.count,0)/100).toFixed(2));
 function printBatch(batch) {
@@ -45,19 +47,19 @@ async function save() {
       <h4>商品明细<i/><button type="button" v-if="editable" @click="rows.forEach(r=>r.count=limit(r))">填入可{{action}}数量</button></h4>
       <div class="scroll">
         <table>
-          <thead><tr><th>商品</th><th>订购</th><th>已{{action}}</th><th>已退</th><th>未履约</th><th>仓库库存</th><th v-if="editable">本次数量</th></tr></thead>
+          <thead><tr><th>商品</th><th>订购</th><th>已{{action}}</th><th>已退</th><th>未履约</th><th>{{sale?"本单可用":"仓库实存"}}</th><th v-if="editable">本次数量</th></tr></thead>
           <tbody>
             <tr class="batch-row" v-for="r in rows" :key="r.product_id">
               <td>{{product(r.product_id)?.name}}<small>{{product(r.product_id)?.sku}} · {{product(r.product_id)?.unit}}</small></td>
               <td>{{r.qty}}</td><td>{{r.fulfilled_qty}}</td><td>{{r.returned_qty||0}}</td>
-              <td>{{r.left}}</td><td :class="{error:sale && r.stock<r.left}">{{r.stock}}</td>
+              <td>{{r.left}}</td><td :class="{error:sale && r.usable<r.left}">{{sale?r.usable:r.stock}}<small v-if="sale">预留 {{r.reserved_qty||0}} · 已拣 {{r.picked_qty||0}}</small></td>
               <td v-if="editable"><input type="number" v-model="r.count" min="0" :max="limit(r)" :disabled="!limit(r)" :aria-label="product(r.product_id)?.name+'本次数量'" /></td>
             </tr>
           </tbody>
         </table>
       </div>
       <template v-if="editable">
-        <small class="note">本次只处理数量大于零的商品。</small>
+        <small class="note">本次只处理数量大于零的商品。{{sale?"本单可用量包含本单预留，不含其他订单预留。":""}}</small>
         <label>本批备注<input placeholder="可填写运单号、送货单号或说明" v-model.trim="note" maxlength="100"/></label>
       </template>
       <section class="history">

@@ -9,10 +9,12 @@ const selected=ref(props.db.products[0]?.id),custom=ref(""),message=ref(""),warn
 const field=ref(),label=ref(),dialog=ref(),paper=ref();
 const reference=ref(crypto.randomUUID());
 const active=computed(()=>props.db.products.find(p=>p.id===selected.value));
-const stock=id=>props.db.stocks.find(s=>s.product_id===id&&s.warehouse_id===wh.value)?.qty??0;
+const balance=id=>props.db.stocks.find(s=>s.product_id===id&&s.warehouse_id===wh.value);
+const stock=id=>balance(id)?.qty??0;
+const usable=id=>balance(id)?.available??stock(id);
 const product=id=>props.db.products.find(p=>p.id===id);
 const recent=computed(()=>props.db.movements.filter(m=>m.warehouse_id===wh.value&&m.reason.startsWith("扫码")).slice(0,8));
-const shortage=computed(()=>direction.value==="out" && lines.value.some(r=>r.qty>stock(r.product_id)));
+const shortage=computed(()=>direction.value==="out" && lines.value.some(r=>r.qty>usable(r.product_id)));
 const valid=computed(()=>/^[!-~]{1,64}$/.test(custom.value));
 function draw(el) {
   if(el && valid.value) JsBarcode(el,custom.value,{format:"CODE128",height:55,width:2,fontSize:16,margin:10});
@@ -68,14 +70,14 @@ async function submit(){
           <thead><tr><th>商品</th><th>可用库存</th><th>本次数量</th><th>预计结存</th><th></th></tr></thead>
           <tbody><tr v-for="(r,i) in lines" :key="r.product_id">
             <td>{{product(r.product_id).name}}<small>{{r.code}}</small></td>
-            <td>{{stock(r.product_id)}} {{product(r.product_id).unit}}</td>
+            <td>{{usable(r.product_id)}} {{product(r.product_id).unit}}<small>实存 {{stock(r.product_id)}} · 预留 {{balance(r.product_id)?.reserved??0}}</small></td>
             <td><input type="number" min="1" max="1000000000" required v-model="r.qty" aria-label="本次数量"/></td>
-            <td :class="{error:direction==='out'&&r.qty>stock(r.product_id)}">{{stock(r.product_id)+(direction==='in'?1:-1)*r.qty}}</td>
+            <td :class="{error:direction==='out'&&r.qty>usable(r.product_id)}">{{stock(r.product_id)+(direction==='in'?1:-1)*r.qty}}</td>
             <td><button type="button" aria-label="移除" @click="lines.splice(i,1)"><Trash2/></button></td>
           </tr></tbody>
         </table></div>
         <p v-if="!lines.length">尚未添加商品。重复扫码会累加数量。</p>
-        <p class="error" v-if="shortage">库存不足，请调整数量或切换仓库。</p>
+        <p class="error" v-if="shortage">可用库存不足。扫码出库不能扣减销售预留，请调整数量或切换仓库。</p>
         <div class="read"><input v-model="reason" placeholder="填写业务原因或关联单号（可选）" maxlength="80"/>
           <button class="primary" :disabled="!lines.length||busy||shortage">确认{{direction==='in'?'入库':'出库'}}</button></div>
       </form>

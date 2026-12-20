@@ -68,14 +68,14 @@ async function transfer(r,t){
           <th><input type="checkbox" aria-label="全选建议采购" :disabled="!eligible.length"
             :checked="checked.length>0&&checked.length===Math.min(100,eligible.length)"
             @change="selected=$event.target.checked?eligible.slice(0,100).map(r=>r.p.id):[]"/></th>
-          <th>商品 / 单位</th><th>现存</th><th>待入库</th><th>待发货</th><th>待完工</th><th>待领料</th>
+          <th>商品 / 单位</th><th>实存 / 可用</th><th>待入库</th><th>待发货</th><th>待完工</th><th>待领料</th>
           <th>预计结存</th><th>安全分配</th><th>缺口</th><th>待审采购</th><th>建议调入</th><th>建议采购</th>
         </tr></thead>
         <tbody><tr v-for="r in rows" :key="r.p.id">
           <td><input type="checkbox" :aria-label="r.p.name" v-model="selected" :value="r.p.id"
             :disabled="!r.buy||(!selected.includes(r.p.id)&&checked.length>=100)"/></td>
           <td>{{r.p.name}}<small>{{r.p.sku}} · {{r.p.unit}}</small></td>
-          <td>{{r.stock}}</td><td>{{r.receive}}</td><td>{{r.ship}}</td><td>{{r.output}}</td><td>{{r.input}}</td>
+          <td>{{r.stock}} / {{r.available}}<small v-if="r.reserved">预留 {{r.reserved}}</small></td><td>{{r.receive}}</td><td>{{r.ship}}</td><td>{{r.output}}</td><td>{{r.input}}</td>
           <td>{{r.net}}</td><td>{{r.safety}}</td><td><b v-if="r.gap" class="warn">{{r.gap}}</b><template v-else>—</template></td>
           <td>{{r.pending||"—"}}</td>
           <td>
@@ -89,7 +89,7 @@ async function transfer(r,t){
       </table>
     </div>
     <p v-if="!rows.length">当前筛选条件下没有商品。</p>
-    <p>预计结存 = 现存 + 已批准待入库 − 已批准待发货 + 待完工 − 待领料。仅统计剩余数量，生产中工单已领料。</p>
+    <p>预计结存 = 现存 + 已批准待入库 − 已批准待发货 + 待完工 − 待领料。待发货包含已预留数量，预计结存按实存计算，生产中工单已领料。</p>
     <details><summary>安全库存与补货建议如何计算？</summary>
       <p>每种商品的安全库存只分配一次。优先用预计正结存中尚未到货的部分覆盖，再按仓库编号从小到大分配现有余量，不足部分计入主仓。</p>
       <p>缺口 = 安全分配 − 预计结存，最低为零。扣除本仓待审采购，再从其他仓已扣除本地需求与安全分配的现货中建议调拨，剩余缺口建议采购。可调量按目标仓编号依次分配，未锁定实物。</p>

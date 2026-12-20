@@ -67,6 +67,8 @@ async function capture() {
     await post("sales/"+order.id+"/approve",{note:"按交付计划分批发货"});
     await post("sales/"+order.id+"/ship",{items:[{product_id:5,qty:12},{product_id:8,qty:8}],
       reference:"demo-shipment",note:"首批发往杭州仓"});
+    await post("sales/"+order.id+"/reserve",{items:[{product_id:5,qty:32},{product_id:8,qty:27}]});
+    await post("sales/"+order.id+"/pick",{items:[{product_id:5,qty:20},{product_id:8,qty:12}]});
     await post("purchases/2/receive",{items:[{product_id:2,qty:10}],note:"首批验收",reference:"demo-receipt"});
     // Distribute the disposable demo's opening balances over the preceding week.
     compose("exec","-T","api","python","-c",`import sqlite3, os
@@ -80,7 +82,7 @@ db.commit()`);
     fs.mkdirSync(dest, { recursive: true });
     for (const [label, name] of [
       ["工作台", "dashboard"], ["销售订单", "sales"],
-      ["补货计划","planning"], ["档案维护","records"], ["采购订单","purchases"],
+      ["预留与拣货","reservations"], ["补货计划","planning"], ["档案维护","records"], ["采购订单","purchases"],
       ["生产工单", "production"], ["商品库存", "inventory"],
       ["库存流水", "movements"], [/调拨/, "transfers"],
       [/物料清单|BOM/i, "bom"], [/仓库管理|仓库档案/, "warehouses"],
@@ -155,6 +157,7 @@ db.commit()`);
       console.log(label, name);
     }
     await require("./check_roles.cjs")(browser, host, password);
+    await require("./check_picking.cjs")(page);
     await require("./check_supply.cjs")(page);
     await require("./check_workflow.cjs")(page);
     for (const file of fs.readdirSync(staging)) {

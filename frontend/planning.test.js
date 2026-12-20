@@ -41,3 +41,14 @@ test("open production counts output but only unissued materials",()=>{
   assert.equal(rows.find(r=>r.p.id===1&&r.wh.id===2).input,8);
   assert.equal(rows[0].buy,3);
 });
+test("sales reserves count once and never become transfer stock",()=>{
+  const db=fixture();
+  db.products[0].min_stock=0;
+  Object.assign(db.stocks[0],{reserved:8,available:7});
+  db.sales.push(order(2,12,2),order(1,6));
+  const rows=plan(db);
+  const donor=rows.find(r=>r.wh.id===2);
+  assert.deepEqual([donor.net,donor.available,donor.reserved],[5,7,8]);
+  assert.equal(rows[0].transferQty,5);
+  assert.equal(rows[0].buy,1);
+});

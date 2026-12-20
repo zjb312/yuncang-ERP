@@ -2,6 +2,9 @@
 import Workspace from "./Workspace.vue";
 import Dashboard from "./Dashboard.vue";
 import LoginPage from "./LoginPage.vue";
+import Reservations from "./Reservations.vue";
+import StockDetail from "./StockDetail.vue";
+import { PackageCheck } from "lucide-vue-next";
 import Planning from "./Planning.vue";
 import MasterData from "./MasterData.vue";
 import Fulfillment from "./Fulfillment.vue";
@@ -82,6 +85,7 @@ const pages = {
     "sku name category_id unit stock min_stock warning",
     "仓储管理",
   ],
+  reservations: ["预留与拣货", PackageCheck],
   planning: ["补货计划", PackageSearch],
   scan: ["扫码出入库", ScanBarcode],
   counts: ["库存盘点", ClipboardCheck],
@@ -126,7 +130,9 @@ const fields = {
   category_id: "商品分类",
   from_id: "调出仓库",
   to_id: "调入仓库",
-  local_stock: "本仓库存",
+  local_stock: "本仓实存",
+  reserved: "已预留",
+  available: "可用库存",
   product_id: "商品",
   qty: "数量",
   price: "单价 (元)",
@@ -148,7 +154,11 @@ const fields = {
   department: "部门",
   position: "岗位",
 };
-const detail = ref(null);
+const detail = ref(null), initialOrder = ref(null), stockDetail = ref(null);
+function reserve(order){
+  go("reservations");
+  initialOrder.value=order.id;
+}
 function inspect(row) {
   error.value = "";
   detail.value = row;
@@ -182,7 +192,8 @@ const editing = ref(null);
 const cols = computed(() => {
   const keys = page.value[2]?.split(" ") || [];
   if (tab.value === "products" && warehouse.value)
-    keys.splice(keys.indexOf("stock"), 0, "local_stock");
+    keys.splice(keys.indexOf("stock"), 1, "local_stock");
+  if (tab.value==="products") keys.splice(keys.indexOf("min_stock"),0,"reserved","available");
   return keys;
 });
 const stocks = computed(
@@ -192,6 +203,16 @@ const stocks = computed(
     ),
 );
 const stockAt = (w, id) => stocks.value.get(w + ":" + id) ?? 0;
+const reservations = computed(()=>{
+  const map=new Map();
+  for (const s of db.value.stocks) {
+    map.set(s.warehouse_id+":"+s.product_id,s.reserved||0);
+    map.set("0:"+s.product_id,(map.get("0:"+s.product_id)||0)+(s.reserved||0));
+  }
+  return map;
+});
+const reservedAt=(w,id)=>reservations.value.get(w+":"+id)||0;
+const availableAt=(w,id)=>stockAt(w,id)-reservedAt(w,id);
 function openForm(row = null) {
   editing.value = row;
   error.value = "";
@@ -211,6 +232,12 @@ function openForm(row = null) {
   else form.value = {};
 }
 function save() {
+  const f=form.value;
+  if ((tab.value==="movements" && -f.qty>availableAt(f.warehouse_id,f.product_id)) ||
+      (tab.value==="transfers" && f.qty>availableAt(f.from_id,f.product_id))){
+    error.value="可用库存不足，请检查已预留数量。";
+    return;
+  }
   if (tab.value === "transfers") {
     if (form.value.from_id === form.value.to_id) {
       error.value = "调入和调出仓库不能相同";
@@ -285,6 +312,8 @@ function display(r, k, t = tab.value) {
   if (k === "approval" && r.status === "已取消" && r.approval === "待审批") return "—";
   if (k === "status" && r.approval && r.approval !== "已批准" && r.status !== "已取消") return "未执行";
   if (k === "approval") return r.approval;
+  if(k==="reserved")return reservedAt(warehouse.value,r.id);
+  if(k==="available")return (warehouse.value?stockAt(warehouse.value,r.id):r.stock)-reservedAt(warehouse.value,r.id);
   if (k === "local_stock") return stockAt(warehouse.value, r.id);
   if (k === "category_id" && !r[k]) return "未分类";
   if (r.items) {
@@ -348,7 +377,7 @@ async function api(path, data) {
   if (res.status === 401) {
     delete sessionStorage.token;
     db.value = null;
-    form.value = detail.value = null;
+    form.value = detail.value = stockDetail.value = null;
     go("home");
   }
   const obj = await res.json();
@@ -357,7 +386,7 @@ async function api(path, data) {
   return obj;
 }
 function go(t,filter="") {
-  detail.value = null;
+  initialOrder.value=stockDetail.value=detail.value=null;
   warehouse.value = category.value = 0;
   editing.value = null;
   tab.value = t;
@@ -408,6 +437,7 @@ onMounted(() => {
   <template v-else>
     <Workspace :menus="menus" :db="db" :tab="tab" :go="go" :run="run" :busy="busy">
         <Dashboard v-if="tab==='home' && !['hr','finance'].includes(db.me.role)" :db="db" :go="go"/>
+        <Reservations v-else-if="tab==='reservations'" :db="db" :run="run" :busy="busy" :error="error" :initial-order="initialOrder" @ship="inspect"/>
         <component v-else-if="panels[tab]" :is="panels[tab]" :key="tab" :tab="tab" :db="db" :run="run" :busy="busy" :error="error" />
         <ExcelPanel v-else-if="tab === 'excel'" :db="db" :run="run" />
         <Operations
@@ -537,6 +567,7 @@ onMounted(() => {
                       </td>
                     </template>
                     <td v-if="tab === 'products'">
+                      <button @click="stockDetail=r">库存明细</button>
                       <button @click="openForm(r)">修改分类</button>
                     </td>
                     <td v-if="trade || tab === 'transfers'">
@@ -547,6 +578,7 @@ onMounted(() => {
                           <button v-else-if="menus.approvals && r.approval === '待审批'" @click="go('approvals')">去审批</button>
                         </div>
                         <button v-if="trade" @click="inspect(r)" :title="actions[r.status] && r.approval==='已批准'?'分批收发与履约明细':'履约明细'">{{actions[r.status] && r.approval==='已批准'?(tab==='sales'?'分批发货':'分批入库'):'履约明细'}}</button>
+                        <button v-if="tab==='sales' && actions[r.status] && r.approval==='已批准'" @click="reserve(r)" class="row-icon" title="预留与拣货" aria-label="预留与拣货"><PackageCheck/></button>
                         <button class="row-icon" title="打印" aria-label="打印" @click="printDocument(tab, r, db)"><Printer/></button>
                         <button v-if="actions[r.status]&&!partial(r)" class="row-icon cancel-order" title="取消订单" aria-label="取消订单" @click="change(r, ['cancel','取消'])"><Ban/></button>
                       </div>
@@ -559,7 +591,8 @@ onMounted(() => {
           </section>
         </template>
     </Workspace>
-    <Fulfillment v-if="detail" :order="detail" :tab="tab" :db="db" :run="run" :error="error" :busy="busy" @close="detail = null; error = ''"/>
+    <StockDetail v-if="stockDetail" :product="stockDetail" :db="db" @close="stockDetail=null" @reserve="reserve"/>
+    <Fulfillment v-if="detail" :order="detail" :tab="tab==='reservations'?'sales':tab" :db="db" :run="run" :error="error" :busy="busy" @close="detail = null; error = ''"/>
     <div v-if="form" class="overlay">
       <form class="card entry-form" :class="{ trade, wide: !editing && inputs.length > 3 }" @submit.prevent="save"
             role="dialog" aria-modal="true" aria-labelledby="entry-title" @keydown.esc="!busy && (form = null, error = '')">
@@ -675,8 +708,8 @@ onMounted(() => {
                     )
                   "
                 >
-                  {{ x.name }} · {{ x.sku }} · 库存
-                  {{ stockAt(form.warehouse_id, x.id) }}
+                  {{ x.name }} · {{ x.sku }} · 可用
+                  {{ availableAt(form.warehouse_id, x.id) }}
                 </option>
               </select>
             </label>
@@ -752,6 +785,8 @@ td span {max-width:240px;overflow-wrap:anywhere}
 .meter{height:4px;border-radius:4px;background:#e9e9f9;margin-top:4px;overflow:hidden}
 .meter div{height:100%;border-radius:4px;background:#2658d5;animation:fill-bar .6s ease both;transform-origin:left}
 @keyframes fill-bar{from{transform:scaleX(0)}}
+.col-available span{color:#08766a;font-weight:650}
+.col-reserved span{color:#4a638b}
 .trades .col-amount span{font-weight:650}
 @media(min-width:850px){
   .trades :is(th,td):last-child{position:sticky;right:0;box-shadow:-4px 0 8px -7px #74849c}

@@ -6,7 +6,7 @@ const props=defineProps({menus:Object,db:Object,tab:String,busy:Boolean,go:Funct
 const groups=[
   ["概览",["home","reports","approvals"],null],
   ["订单与财务",["sales","purchases","saleReturns","purchaseReturns","finance"],Store],
-  ["仓储作业",["products","planning","scan","counts","transfers","movements"],Warehouse],
+  ["仓储作业",["products","reservations","planning","scan","counts","transfers","movements"],Warehouse],
   ["生产管理",["production","boms"],Factory],
   ["基础资料",["customers","suppliers","warehouses","categories","records"],BookOpen],
   ["人事薪资",["employees","attendance","payroll"],Users],

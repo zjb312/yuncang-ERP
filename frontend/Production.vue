@@ -12,7 +12,7 @@ const form = ref(null);
 const products = computed(() => new Map(props.db.products.map(p => [p.id, p])));
 const product = id => products.value.get(id) || {};
 const warehouse = id => props.db.warehouses.find(w => w.id === id)?.name;
-const stock = computed(() => new Map(props.db.stocks.map(s => [s.warehouse_id + "/" + s.product_id, s.qty])));
+const stock = computed(() => new Map(props.db.stocks.map(s => [s.warehouse_id + "/" + s.product_id, s.available ?? s.qty])));
 const available = (wh, id) => stock.value.get(wh + "/" + id) || 0;
 const materials = row => row.items || [{ material_id: row.material_id, qty: row.material_qty }];
 const rows = computed(() => props.db[props.tab].filter(row => {
@@ -22,6 +22,7 @@ const rows = computed(() => props.db[props.tab].filter(row => {
     ...ids.flatMap(id => [product(id).name, product(id).sku])]
     .join(" ").toLowerCase().includes(query.value.trim().toLowerCase());
 }));
+const missing = row => materials(row).some(m => m.qty > available(row.warehouse_id,m.material_id));
 const line = () => ({ material_id: "", qty: 1 });
 function open() {
   form.value = {
@@ -92,7 +93,7 @@ function change(row, action, label) {
               <td><span class="tag">{{ row.status }}</span></td><td>{{ row.created_at }}</td>
               <td>
                 <div class="flex" v-if="row.status === '待生产'">
-                  <button :disabled="busy" @click="change(row,'start','领料开工')">领料开工</button>
+                  <button :disabled="busy || missing(row)" :title="missing(row)?'可用库存不足，请补料或核对销售预留':undefined" @click="change(row,'start','领料开工')">领料开工</button>
                   <button :disabled="busy" @click="change(row,'cancel','取消')">取消</button>
                 </div>
                 <button v-else-if="row.status === '生产中'" :disabled="busy" @click="change(row,'finish','完工入库')">完工入库</button>
@@ -152,10 +153,10 @@ function change(row, action, label) {
         </div>
       </template>
       <template v-if="demand.length">
-        <h3>领料预览<small>开工时扣减库存</small></h3>
+        <h3>领料预览<small>开工扣料不占用销售预留</small></h3>
         <div class="scroll">
           <table>
-            <thead><tr><th>原料</th><th>需求量</th><th>仓库库存</th><th>备料状态</th></tr></thead>
+            <thead><tr><th>原料</th><th>需求量</th><th>可用库存</th><th>备料状态</th></tr></thead>
             <tbody><tr v-for="d in demand" :key="d.id">
               <td>{{ product(d.id).name }}</td><td>{{ d.required }} {{ product(d.id).unit }}</td><td>{{ d.stock }}</td>
               <td><span v-if="d.required > d.stock" class="warn">缺 {{ d.required - d.stock }}</span><em v-else>充足</em></td>

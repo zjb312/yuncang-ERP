@@ -5,12 +5,17 @@ export function plan(db) {
   const key = (warehouse,product) => warehouse + ":" + product;
   for (const p of db.products) for (const wh of warehouses) {
     byId.set(key(wh.id,p.id),{
-      p,wh,stock:0,receive:0,ship:0,output:0,input:0,pending:0,
+      p,wh,stock:0,reserved:0,available:0,receive:0,ship:0,output:0,input:0,pending:0,
       safety:0,transfers:[],transferQty:0,
     });
   }
   const row=(wh,id)=>byId.get(key(wh,id));
-  for(const s of db.stocks) row(s.warehouse_id,s.product_id).stock=s.qty;
+  for(const s of db.stocks){
+    const r=row(s.warehouse_id,s.product_id);
+    r.stock=s.qty;
+    r.reserved=s.reserved??0;
+    r.available=s.available??(s.qty-r.reserved);
+  }
   for(const type of ["purchases","sales"]) for(const o of db[type]){
     if(["已取消","已发货","已入库"].includes(o.status)) continue;
     const field = o.approval==="已批准" ? (type==="purchases"?"receive":"ship")
@@ -29,7 +34,8 @@ export function plan(db) {
     for(const r of rows){
       r.net=r.stock+r.receive+r.output-r.ship-r.input;
       // Only suggest transfers from stock already on hand after local commitments.
-      r.free=Math.max(0,r.stock-r.ship-r.input);
+      // Open sales include reserved units; subtract only uncovered sales from available.
+      r.free=Math.max(0,r.available-Math.max(0,r.ship-r.reserved)-r.input);
     }
     // Retain forecast-only surplus first. Preserve movable stock for transfers.
     for(const r of rows){
